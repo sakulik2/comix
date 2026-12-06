@@ -424,7 +424,12 @@ class LocalArchivePageLoader(
                         if (size > 0) {
                             android.util.Log.i("ArchiveLoader", "NIO Session success, entries: $size")
                             cachedEntries = activeSortedHeaders?.map {
-                                if (it is String) it else (it as com.github.junrar.rarfile.FileHeader).fileName
+                                when (it) {
+                                    is String -> it
+                                    is com.github.junrar.rarfile.FileHeader -> it.fileName
+                                    is SevenZipMeta -> it.path
+                                    else -> error("Unknown session header type: ${it::class.java.name}")
+                                }
                             }
                             size
                         } else null
