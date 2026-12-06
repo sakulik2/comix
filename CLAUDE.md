@@ -8,9 +8,9 @@ JDK 17 是硬性要求（`compileOptions` 与 Kotlin `jvmTarget` 都锁在 17）
 
 - 验证编译：`./gradlew assembleDebug`
 - 跑 JVM 测试：`./gradlew test`
-- 发版 APK 走 Android Studio：**Build > Generate App Bundles or APKs**
+- 发版：改好 `versionCode` / `versionName` 后推送 `v<versionName>` 标签，由 `.github/workflows/release.yml` 构建、签名并发布到 GitHub Releases（签名 job 需要在 `release` Environment 里手动批准）。本地也可以走 Android Studio：**Build > Generate App Bundles or APKs**
 
-首次构建由 KSP 生成 Room 代码。仓库无 CI，也没有已提交的 `test` / `androidTest` 源码树（`app/build.gradle.kts` 里的 `testClasses` 桩任务和测试依赖只是为了让 IDE 不报错）。新增测试放 `app/src/test`（JVM）和 `app/src/androidTest`（设备），类名和方法名按被测行为命名，例如 `ComicNameParserTest`。优先覆盖解析、loader、数据库行为和 ViewModel 状态迁移。不要提交 `build/` 或 IDE 文件。
+首次构建由 KSP 生成 Room 代码。CI 是 `.github/workflows/ci.yml`，push 到 main 和 PR 时跑 `assembleDebug test`。仓库没有已提交的 `test` / `androidTest` 源码树（`app/build.gradle.kts` 里的 `testClasses` 桩任务和测试依赖只是为了让 IDE 不报错）。新增测试放 `app/src/test`（JVM）和 `app/src/androidTest`（设备），类名和方法名按被测行为命名，例如 `ComicNameParserTest`。优先覆盖解析、loader、数据库行为和 ViewModel 状态迁移。不要提交 `build/` 或 IDE 文件。
 
 ## 代码风格
 
@@ -42,6 +42,7 @@ app/schemas/   已导出的 Room schema
 - **Loader 按来源分派。** 本地压缩包 / PDF / 远程流三条路径由 `model/loader/ComicPageLoaderFactory.kt` 选择，`ComicPageLoader` 是共同接口；新格式从这里接入。
 - **资源保护限制是有意的。** `ArchiveResourceLimits.kt`、`RemoteResourceLimits.kt` 限制条目数、单页大小和解码像素，别为了"支持更大的文件"直接放开。
 - **凭据不落源码。** ComicVine API Key、Comix Token 由 `SettingsDataStore` + `CredentialCipher` 管理，任何时候不要写进代码或提交。
+- **发版签名只在 CI 的签名 job 里发生。** `release.yml` 的 `build` job 跑 Gradle 但拿不到 Secret；`sign-and-release` job 拿得到 Secret，但只用 `zipalign` / `apksigner` / `gh`，不 checkout、不跑 Gradle。不要往签名 job 里加构建步骤或第三方 action，新增 action 一律钉到完整 commit SHA。`EXPECTED_CERT_SHA256` 是现有发版证书指纹，换签名密钥会导致已安装用户无法更新。
 
 ## 提交与 PR
 
