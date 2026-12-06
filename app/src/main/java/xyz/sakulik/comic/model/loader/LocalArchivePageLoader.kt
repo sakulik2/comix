@@ -48,6 +48,7 @@ class LocalArchivePageLoader(
 
     private val archiveMutex = Mutex()
     private val mirrorMutex = Mutex()
+    private val sessionMutex = Mutex()
     private val sessionScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     
     // 会话缓存目录：基于 URI Hash 确保唯一性
@@ -79,39 +80,52 @@ class LocalArchivePageLoader(
     // Bitmap 复用池，减少堆分配压力
     private val bitmapPool = java.util.Collections.synchronizedList(mutableListOf<Bitmap>())
 
-    private var activePfd: ParcelFileDescriptor? = null
-    private var activeChannel: FileChannel? = null
-    private var activeRarArchive: Archive? = null
-    private var activeSevenZipArchive: IInArchive? = null
-    private var activeZipFile: java.util.zip.ZipFile? = null
-    private var activeZipIndexer: ZipFastIndexer? = null
-    private var activeSortedHeaders: List<Any>? = null
+    // 会话字段会被无锁的 ZIP 读取路径访问；activeSortedHeaders 最后写入，作为会话就绪的发布点
+    @Volatile private var activePfd: ParcelFileDescriptor? = null
+    @Volatile private var activeChannel: FileChannel? = null
+    @Volatile private var activeRarArchive: Archive? = null
+    @Volatile private var activeSevenZipArchive: IInArchive? = null
+    @Volatile private var activeZipFile: java.util.zip.ZipFile? = null
+    @Volatile private var activeZipIndexer: ZipFastIndexer? = null
+    @Volatile private var activeSortedHeaders: List<Any>? = null
+    // 文件描述符无法随机读取（例如管道型 Provider）时置位，之后不再重试，直接走镜像/顺序流
+    @Volatile private var sessionUnavailable = false
 
-    private suspend fun ensureActiveSession(): Boolean = withContext(Dispatchers.IO) {
-        if (
-            activeChannel != null &&
-            (activeRarArchive != null || activeSevenZipArchive != null || activeZipIndexer != null)
-        ) {
-            return@withContext true
+    private fun isSessionReady(): Boolean = activeSortedHeaders != null
+
+    private suspend fun ensureActiveSession(): Boolean {
+        if (isSessionReady()) return true
+        if (sessionUnavailable) return false
+        // 初始化单独加锁：锁顺序固定为 archiveMutex -> sessionMutex，不会反向持有
+        return sessionMutex.withLock {
+            if (isSessionReady()) return@withLock true
+            if (sessionUnavailable) return@withLock false
+            withContext(Dispatchers.IO) { openActiveSession() }
         }
+    }
+
+    private fun openActiveSession(): Boolean {
         try {
-            val pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: return@withContext false
+            val pfd = context.contentResolver.openFileDescriptor(uri, "r")
+            if (pfd == null) {
+                sessionUnavailable = true
+                return false
+            }
             activePfd = pfd
             val channel = java.io.FileInputStream(pfd.fileDescriptor).channel
             activeChannel = channel
-            
+
             android.util.Log.i("ArchiveLoader", "Session init [Turbo-Random]: $extension (${channel.size()} bytes)")
-            
-            when (extension.lowercase()) {
+
+            val headers: List<Any> = when (extension.lowercase()) {
                 "cbz", "zip" -> {
                     // [Turbo-Random] Primary Page Indexer (Manual NIO)
                     // We prioritize the manual indexer because it's more stable than /proc/self/fd/ZipFile
                     val indexer = ZipFastIndexer(channel)
                     activeZipIndexer = indexer
                     val list = indexer.getEntryNames().filter { isImage(it) }.sorted()
-                    activeSortedHeaders = list
                     android.util.Log.i("ArchiveLoader", "ZIP Headers Initialized: ${list.size} pages. First: ${list.firstOrNull()}")
-                    
+
                     // Optional: Still try ZipFile as a high-perf C++ speed alternate
                     val pfdFile = java.io.File("/proc/self/fd/${pfd.fd}")
                     try {
@@ -119,6 +133,7 @@ class LocalArchivePageLoader(
                             activeZipFile = java.util.zip.ZipFile(pfdFile)
                         }
                     } catch (e: Exception) { /* Silently fall back to indexer */ }
+                    list
                 }
                 "cbr", "rar" -> {
                     val version = getRarVersion(channel)
@@ -129,7 +144,7 @@ class LocalArchivePageLoader(
                             val archive = SevenZip.openInArchive(null, nioStream)
                             activeSevenZipArchive = archive
                             ArchiveResourceLimits.requireEntryCount(archive.numberOfItems.toLong())
-                            
+
                             val list = mutableListOf<SevenZipMeta>()
                             for (i in 0 until archive.numberOfItems) {
                                 val path = archive.getProperty(i, PropID.PATH) as? String ?: continue
@@ -138,7 +153,7 @@ class LocalArchivePageLoader(
                                     list.add(SevenZipMeta(i, path))
                                 }
                             }
-                            activeSortedHeaders = list.sortedBy { it.path }
+                            list.sortedBy { it.path }
                         } catch (e: Exception) {
                             android.util.Log.e("ArchiveLoader", "SevenZip direct open failed: ${e.message}")
                             throw e
@@ -152,7 +167,7 @@ class LocalArchivePageLoader(
                             activeRarArchive = archive
                             val fileHeaders = archive.getFileHeaders()
                             ArchiveResourceLimits.requireEntryCount(fileHeaders.size.toLong())
-                            activeSortedHeaders = fileHeaders
+                            fileHeaders
                                 .filter { !it.isDirectory && isImage(it.fileName ?: "") }
                                 .sortedBy { it.fileName }
                         } catch (e: Exception) {
@@ -161,25 +176,31 @@ class LocalArchivePageLoader(
                         }
                     }
                 }
+                else -> emptyList()
             }
-            
-            val counts = activeSortedHeaders?.size ?: 0
-            if (counts == 0) {
-                android.util.Log.e("ArchiveLoader", "Session established but NO image entries found!")
-            } else {
-                android.util.Log.i("ArchiveLoader", "NIO Index success: found $counts entries.")
+
+            if (headers.isEmpty()) {
+                // 不可 seek 的描述符读不到中央目录，按失败处理，交给镜像/顺序流兜底
+                android.util.Log.w("ArchiveLoader", "Session established but NO image entries found, falling back.")
+                closeActiveSession()
+                sessionUnavailable = true
+                return false
             }
-            true
+            android.util.Log.i("ArchiveLoader", "NIO Index success: found ${headers.size} entries.")
+            activeSortedHeaders = headers
+            return true
         } catch (e: Exception) {
             if (e !is kotlinx.coroutines.CancellationException) {
                 android.util.Log.e("ArchiveLoader", "Session failed [CRITICAL]: ${e.message}", e)
+                sessionUnavailable = true
             }
             closeActiveSession()
-            false
+            return false
         }
     }
 
     private fun closeActiveSession() {
+        activeSortedHeaders = null
         try {
             activeRarArchive?.close()
             activeSevenZipArchive?.close()
@@ -216,40 +237,60 @@ class LocalArchivePageLoader(
         }
 
         // [标准路径] 从原始档案（NIO/Mirror）中读取图片头部信息
-        val stream = if (extension.lowercase() in listOf("cbz", "zip")) {
-            // [并行优化] ZIP 格式支持并行读取，无需抢占全局锁
-            ensureActiveSession()
+        archiveMutex.withLock {
+            if (!ensureActiveSession()) return@withLock null
             val headers = activeSortedHeaders
-            if (headers != null && pageIndex in headers.indices) {
-                val entry = headers[pageIndex] as String
-                activeZipFile?.let { zip ->
-                    zip.getEntry(entry)?.let { zip.getInputStream(it) }
-                } ?: activeZipIndexer?.getEntryInputStream(entry)
-            } else null
-        } else {
-            // RAR 格式 Junrar 不支持并发，维持互斥锁锁定
-            archiveMutex.withLock {
-                if (ensureActiveSession()) {
-                    val headers = activeSortedHeaders
-                    if (headers != null && pageIndex in headers.indices) {
-                        activeRarArchive?.getInputStream(headers[pageIndex] as com.github.junrar.rarfile.FileHeader)
-                    } else null
-                } else null
-            }
-        }
-        
-        stream?.use { rawStream ->
-            limitedPageStream(rawStream).use { limitedStream ->
-                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeStream(limitedStream, null, opts)
-                if (isImageSizeAllowed(opts.outWidth, opts.outHeight)) {
-                    val res = opts.outWidth to opts.outHeight
-                    pageDimensionsCache[pageIndex] = res
-                    return@withContext res
+            if (headers == null || pageIndex !in headers.indices) return@withLock null
+
+            val result = when (extension.lowercase()) {
+                "cbz", "zip" -> {
+                    val entry = headers[pageIndex] as? String ?: return@withLock null
+                    val stream = activeZipFile?.let { zip ->
+                        zip.getEntry(entry)?.let { zip.getInputStream(it) }
+                    } ?: activeZipIndexer?.getEntryInputStream(entry)
+                    stream?.use { readImageDimensions(limitedPageStream(it)) }
                 }
+                "cbr", "rar" -> when {
+                    activeRarArchive != null -> {
+                        val header = headers[pageIndex] as? com.github.junrar.rarfile.FileHeader
+                            ?: return@withLock null
+                        activeRarArchive?.getInputStream(header)?.use {
+                            readImageDimensions(limitedPageStream(it))
+                        }
+                    }
+                    activeSevenZipArchive != null -> {
+                        val meta = headers[pageIndex] as? SevenZipMeta ?: return@withLock null
+                        val cacheFile = File(sessionDir, "sz_${meta.index}.tmp")
+                        if (!cacheFile.exists()) {
+                            extractSevenZipToFile(activeSevenZipArchive!!, meta.index, cacheFile)
+                        }
+                        readImageDimensions(cacheFile)
+                    }
+                    else -> null
+                }
+                else -> null
             }
+            result?.also { pageDimensionsCache[pageIndex] = it }
         }
-        null
+    }
+
+    private fun readImageDimensions(input: java.io.InputStream): Pair<Int, Int>? {
+        input.use { stream ->
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeStream(stream, null, options)
+            return if (isImageSizeAllowed(options.outWidth, options.outHeight)) {
+                options.outWidth to options.outHeight
+            } else null
+        }
+    }
+
+    private fun readImageDimensions(file: File): Pair<Int, Int>? {
+        if (!file.exists()) return null
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, options)
+        return if (isImageSizeAllowed(options.outWidth, options.outHeight)) {
+            options.outWidth to options.outHeight
+        } else null
     }
 
     private fun obtainBitmap(w: Int, h: Int, config: Bitmap.Config): Bitmap {
@@ -382,8 +423,8 @@ class LocalArchivePageLoader(
                         val size = activeSortedHeaders?.size ?: 0
                         if (size > 0) {
                             android.util.Log.i("ArchiveLoader", "NIO Session success, entries: $size")
-                            cachedEntries = activeSortedHeaders?.map { 
-                                if (it is String) it else (it as com.github.junrar.rarfile.FileHeader).fileName 
+                            cachedEntries = activeSortedHeaders?.map {
+                                if (it is String) it else (it as com.github.junrar.rarfile.FileHeader).fileName
                             }
                             size
                         } else null
@@ -908,13 +949,15 @@ class LocalArchivePageLoader(
 
     private fun calculateInSampleSize(options: BitmapFactory.Options, reqWidth: Int, reqHeight: Int): Int {
         val (height: Int, width: Int) = options.outHeight to options.outWidth
+        val targetWidth = reqWidth.coerceAtLeast(1)
+        val targetHeight = reqHeight.coerceAtLeast(1)
         var inSampleSize = 1
         
         // 1. 根据请求的宽度和高度做缩放计算
-        if (height > reqHeight || width > reqWidth) {
+        if (height > targetHeight || width > targetWidth) {
             val halfHeight: Int = height / 2
             val halfWidth: Int = width / 2
-            while (halfHeight / inSampleSize >= reqHeight && halfWidth / inSampleSize >= reqWidth) {
+            while (halfHeight / inSampleSize >= targetHeight && halfWidth / inSampleSize >= targetWidth) {
                 inSampleSize *= 2
             }
         }
