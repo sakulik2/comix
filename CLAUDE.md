@@ -30,14 +30,13 @@ app/src/main/java/xyz/sakulik/comic/
   model/processor/    图像处理
   navigation/    Routes.kt
   worker/        LibraryScanWorker
-  di/            已废弃的空文件
 app/src/debug/ , app/src/release/   变体专属代码
 app/schemas/   已导出的 Room schema
 ```
 
 ## 需要留意的架构约定
 
-- **没有 DI 框架。** `di/DatabaseModule.kt`、`di/NetworkModule.kt` 是空文件（AGP 9 与 Hilt 不兼容后被废弃），依赖全靠手写单例，例如 `AppDatabase.getDatabase(context)`。不要在这里加 Hilt/Koin。
+- **没有 DI 框架。** AGP 9 与 Hilt 不兼容后已移除 Hilt，依赖全靠手写单例，例如 `AppDatabase.getDatabase(context)`。不要加 Hilt/Koin。
 - **Room schema 已导出。** 改动 `model/db/` 里的实体必须同时提升 `AppDatabase` 的 `version`、在 `DatabaseMigrations.ALL` 里加迁移，并提交 `app/schemas/` 下新生成的 JSON。当前 version 13。
 - **构建变体有代码差异。** 自动更新功能只存在于 `app/src/release/`，`app/src/debug/` 是对应的空壳。改更新相关逻辑要同时看两个 source set。
 - **Loader 按来源分派。** 本地压缩包 / PDF / 远程流三条路径由 `model/loader/ComicPageLoaderFactory.kt` 选择，`ComicPageLoader` 是共同接口；新格式从这里接入。

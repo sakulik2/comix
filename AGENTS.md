@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-This is a single-module Android application. Gradle configuration lives in `settings.gradle.kts`, the root `build.gradle.kts`, and `gradle.properties`; use the checked-in Gradle wrapper rather than a system Gradle installation. Application code is under `app/src/main/java/xyz/sakulik/comic/`, organized by responsibility: `ui/` and `ui/components/` for Jetpack Compose screens, `viewmodel/` for screen state, `model/db/` for Room persistence, `model/network/` for Retrofit services, `model/loader/` and `model/scanner/` for comic files, and `di/` for dependency injection setup. Android resources and the manifest are in `app/src/main/res/` and `app/src/main/AndroidManifest.xml`. There are currently no checked-in `test` or `androidTest` source trees.
+This is a single-module Android application. Gradle configuration lives in `settings.gradle.kts`, the root `build.gradle.kts`, and `gradle.properties`; use the checked-in Gradle wrapper rather than a system Gradle installation. Application code is under `app/src/main/java/xyz/sakulik/comic/`, organized by responsibility: `ui/` and `ui/components/` for Jetpack Compose screens, `viewmodel/` for screen state, `model/db/` for Room persistence, `model/network/` for Retrofit services, `model/loader/` and `model/scanner/` for comic files. There is no dependency injection framework; dependencies are hand-written singletons such as `AppDatabase.getDatabase(context)`. Android resources and the manifest are in `app/src/main/res/` and `app/src/main/AndroidManifest.xml`. There are currently no checked-in `test` or `androidTest` source trees.
 
 ## Build, Test, and Development Commands
 
