@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-comix：单模块 Android 漫画阅读器，包名 `xyz.sakulik.comic`。Kotlin + Jetpack Compose + Room + Retrofit。JDK 17，minSdk 24 / targetSdk 34 / compileSdk 37，ABI 只含 `armeabi-v7a` 和 `arm64-v8a`。功能说明与使用方式见 `README.md`。
+comix：单模块 Android 漫画阅读器，包名 `xyz.sakulik.comic`。Kotlin + Jetpack Compose + Room + Retrofit。JDK 17，minSdk 26 / targetSdk 34 / compileSdk 37，ABI 只含 `armeabi-v7a` 和 `arm64-v8a`。功能说明与使用方式见 `README.md`。
 
 ## 构建与测试
 
