@@ -45,4 +45,12 @@ app/schemas/   已导出的 Room schema
 
 ## 提交与 PR
 
-提交信息沿用现有风格：短、小写、动作导向，一次提交一件事（例如 `add release update checks and downloads`、`harden remote access and large archive handling`）。PR 说明用户可见影响和架构影响，关联 issue，列出验证命令，UI 改动附截图或短录屏。数据库/schema、权限、API Key 处理的变更要单独点出来。
+提交信息使用 [Conventional Commits](https://www.conventionalcommits.org/)：`<type>(<scope>): <description>`，一次提交一件事。
+
+- type 取 `feat` / `fix` / `perf` / `refactor` / `build` / `ci` / `docs` / `test` / `chore`。
+- scope 可选，用模块名，如 `loader`、`scanner`、`reader`、`db`、`update`、`deps`。
+- description 用英文小写祈使句，不加句号，例如 `fix(loader): map sevenzip headers when caching rar5 entries`。
+- 不兼容变更（如提高 minSdk、数据库不可降级）在 type 后加 `!`，并在正文写 `BREAKING CHANGE:` 说明。
+- 2026-12 之前的历史提交是旧的非规范风格，不用改。
+
+PR 说明用户可见影响和架构影响，关联 issue，列出验证命令，UI 改动附截图或短录屏。数据库/schema、权限、API Key 处理的变更要单独点出来。
