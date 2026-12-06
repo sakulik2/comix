@@ -467,11 +467,8 @@ class LocalArchivePageLoader(
                                         }
                                     }
                                 } catch (e: Exception) {
-                                    if (e is com.github.junrar.exception.UnsupportedRarV5Exception || e.message?.contains("V5") == true) {
-                                        android.util.Log.w("ArchiveLoader", "Junrar V5 mismatch in sequential scan, falling back to SevenZip (This may be slow for streams)...")
-                                        // 顺位降级：对于 Stream 来说，SevenZip 很难处理，所以这里最好提示或记录异常
-                                        // 实际上由于 ensureActiveSession 应该已经处理了文件/NIO 模式下的 RAR5，此路径主要针对冷启动
-                                    }
+                                    // 顺序流无法交给 SevenZip（它需要随机访问），这里只记录失败
+                                    android.util.Log.w("ArchiveLoader", "Junrar sequential scan failed: ${e.message}")
                                 }
                             }
                         }
@@ -502,7 +499,9 @@ class LocalArchivePageLoader(
                                 }
                             }
                         } catch (e: Exception) {
-                            if (e is com.github.junrar.exception.UnsupportedRarV5Exception || e.message?.contains("V5") == true) {
+                            // junrar 8 已能读 RAR5；仍读不了的（不支持的版本/方法等）再交给 SevenZip 兜底
+                            if (e is com.github.junrar.exception.RarException) {
+                                names.clear()
                                 val inStream = SevenZipNioStream(java.io.RandomAccessFile(archiveFile, "r").channel)
                                 SevenZip.openInArchive(null, inStream).use { szArchive ->
                                     ArchiveResourceLimits.requireEntryCount(szArchive.numberOfItems.toLong())

@@ -123,7 +123,7 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
 
     // CBR 解析库
-    implementation("com.github.junrar:junrar:7.6.0")
+    implementation("com.github.junrar:junrar:8.1.2")
     // 对于 RAR5 (CBR v5) 的原生 JNI 桥接支持
     implementation("com.github.omicronapps:7-Zip-JBinding-4Android:Release-16.02-2.03")
 
