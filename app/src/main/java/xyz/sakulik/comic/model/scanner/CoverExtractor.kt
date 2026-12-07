@@ -20,13 +20,15 @@ import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import xyz.sakulik.comic.model.loader.ArchiveLimitExceededException
 import xyz.sakulik.comic.model.loader.ArchiveResourceLimits
+import xyz.sakulik.comic.model.loader.PdfResourceLimits
 import xyz.sakulik.comic.R
 import xyz.sakulik.comic.utils.UiText
 
 object CoverExtractor {
 
     private const val AUTO_SCAN_BYTES_LIMIT = 40 * 1024 * 1024L 
-    private const val AUTO_SCAN_ENTRIES_LIMIT = 50 
+    private const val AUTO_SCAN_ENTRIES_LIMIT = 50
+    private const val PDF_COVER_WIDTH = 400
 
     suspend fun extractCover(context: Context, uri: Uri, extension: String, outPath: File): Boolean = withContext(Dispatchers.IO) {
         val ext = extension.lowercase()
@@ -46,22 +48,7 @@ object CoverExtractor {
     suspend fun extractPageToCache(context: Context, uri: Uri, extension: String, pageIndex: Int, outPath: File): Boolean = withContext(Dispatchers.IO) {
         try {
             when (extension.lowercase()) {
-                "pdf" -> {
-                    context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                        PdfRenderer(pfd).use { renderer ->
-                            if (pageIndex in 0 until renderer.pageCount) {
-                                val page = renderer.openPage(pageIndex)
-                                val scale = 400f / page.width.coerceAtLeast(1)
-                                val bitmap = Bitmap.createBitmap((page.width * scale).toInt().coerceAtLeast(1), (page.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-                                page.render(bitmap, null, Matrix().apply { postScale(scale, scale) }, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                page.close()
-                                if (saveBitmapToWebp(bitmap, outPath)) {
-                                    bitmap.recycle(); return@withContext true
-                                }
-                            }
-                        }
-                    }
-                }
+                "pdf" -> return@withContext renderPdfPageToWebp(context, uri, pageIndex, outPath)
                 "cbz", "zip" -> {
                     context.contentResolver.openInputStream(uri)?.use { fis ->
                         ZipInputStream(fis).use { zis ->
@@ -92,20 +79,41 @@ object CoverExtractor {
         false
     }
 
-    private fun extractPdfCover(context: Context, uri: Uri, outPath: File): Boolean {
-        context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-            PdfRenderer(pfd).use { renderer ->
-                if (renderer.pageCount > 0) {
-                    val page = renderer.openPage(0)
-                    val scale = 400f / page.width.coerceAtLeast(1)
-                    val bitmap = Bitmap.createBitmap((page.width * scale).toInt().coerceAtLeast(1), (page.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-                    page.render(bitmap, null, Matrix().apply { postScale(scale, scale) }, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    page.close()
-                    saveBitmapToWebp(bitmap, outPath); bitmap.recycle(); return true
+    private fun extractPdfCover(context: Context, uri: Uri, outPath: File): Boolean =
+        renderPdfPageToWebp(context, uri, 0, outPath)
+
+    /**
+     * 把 PDF 的指定页渲染成 [PDF_COVER_WIDTH] 宽的 WebP。
+     * 无论渲染或保存是否成功，Page、PdfRenderer、fd 和位图都会被释放。
+     */
+    private fun renderPdfPageToWebp(context: Context, uri: Uri, pageIndex: Int, outPath: File): Boolean {
+        val pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: return false
+        pfd.use {
+            PdfRenderer(it).use { renderer ->
+                if (pageIndex !in 0 until renderer.pageCount) return false
+                val bitmap = renderer.openPage(pageIndex).use { page ->
+                    // 复用阅读器的像素上限，防止极端细长的页面撑出超大位图
+                    val size = PdfResourceLimits.renderSize(page.width, page.height, PDF_COVER_WIDTH)
+                        ?: return false
+                    val bmp = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
+                    try {
+                        val matrix = Matrix().apply {
+                            setScale(size.width.toFloat() / page.width, size.height.toFloat() / page.height)
+                        }
+                        page.render(bmp, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    } catch (e: Exception) {
+                        bmp.recycle()
+                        throw e
+                    }
+                    bmp
+                }
+                return try {
+                    saveBitmapToWebp(bitmap, outPath)
+                } finally {
+                    bitmap.recycle()
                 }
             }
         }
-        return false
     }
 
     private fun extractCbzCover(context: Context, uri: Uri, outPath: File): Boolean {
