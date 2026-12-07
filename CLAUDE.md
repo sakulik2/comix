@@ -10,7 +10,7 @@ JDK 17 是硬性要求（`compileOptions` 与 Kotlin `jvmTarget` 都锁在 17）
 - 跑 JVM 测试：`./gradlew test`
 - 发版：改好 `versionCode` / `versionName` 后推送 `v<versionName>` 标签，由 `.github/workflows/release.yml` 构建、签名并发布到 GitHub Releases（签名 job 需要在 `release` Environment 里手动批准）。本地也可以走 Android Studio：**Build > Generate App Bundles or APKs**
 
-首次构建由 KSP 生成 Room 代码。CI 是 `.github/workflows/ci.yml`，push 到 main 和 PR 时跑 `assembleDebug test`。仓库没有已提交的 `test` / `androidTest` 源码树（`app/build.gradle.kts` 里的 `testClasses` 桩任务和测试依赖只是为了让 IDE 不报错）。新增测试放 `app/src/test`（JVM）和 `app/src/androidTest`（设备），类名和方法名按被测行为命名，例如 `ComicNameParserTest`。优先覆盖解析、loader、数据库行为和 ViewModel 状态迁移。不要提交 `build/` 或 IDE 文件。
+首次构建由 KSP 生成 Room 代码。CI 是 `.github/workflows/ci.yml`，push 到 main 和 PR 时跑 `assembleDebug test`。JVM 测试放 `app/src/test`，`./gradlew test` 会跑；设备测试放 `app/src/androidTest`，目前还没有。`app/build.gradle.kts` 里的 `testClasses` 是给 IDE 用的桩任务。类名和方法名按被测行为命名，例如 `ComicNameParserTest`。优先覆盖解析、loader、数据库行为和 ViewModel 状态迁移。不要提交 `build/` 或 IDE 文件。
 
 ## 代码风格
 
