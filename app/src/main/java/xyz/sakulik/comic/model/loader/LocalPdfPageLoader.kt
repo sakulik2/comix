@@ -6,20 +6,22 @@ import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 import xyz.sakulik.comic.model.processor.ImageEnhanceEngine
+import java.io.FileNotFoundException
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 深度优化的 PDF 专有页面加载器
- * 1. 支持基于屏幕物理像素的动态 DPI 渲染 (最高 4x)
- * 2. 采用独立的渲染互斥锁，避免 UI 与后台预加载死锁
- * 3. 集成高质量 ARGB_8888 渲染模式
- * 4. 支持双重缓存机制（内存 + 磁盘预渲染）
+ * 基于系统 [PdfRenderer] 的 PDF 页面加载器。
+ *
+ * - 按目标显示宽度渲染，尺寸规则见 [PdfResourceLimits.renderSize]。
+ * - [PdfRenderer] 不是线程安全的，且同一时刻只能打开一页，所有访问都经由 [pdfMutex] 串行化。
+ * - [close] 可能在渲染进行中被调用：此时只打标记，由持锁方在释放锁后负责关闭。
  */
 class LocalPdfPageLoader(
     private val context: Context,
@@ -27,21 +29,22 @@ class LocalPdfPageLoader(
 ) : ComicPageLoader {
 
     private val pdfMutex = Mutex()
+
+    // 以下两个字段只在持有 pdfMutex 时读写
     private var pfd: ParcelFileDescriptor? = null
     private var renderer: PdfRenderer? = null
-    
-    // 渲染缓存配置
-    private val sessionDir = File(context.cacheDir, "pdf_session_${uri.toString().hashCode()}").apply {
-        if (!exists()) mkdirs()
-    }
-    private val preRenderedFiles = ConcurrentHashMap<Int, File>()
+
+    @Volatile
+    private var closed = false
+
     private val dimensionsCache = ConcurrentHashMap<Int, Pair<Int, Int>>()
-    
+
     // 图像增强开关 (单本记忆)
+    @Volatile
     private var isSharpenEnabled = false
     fun setSharpenEnabled(enabled: Boolean) { isSharpenEnabled = enabled }
 
-    // Bitmap 复用池，减少 PDF 渲染与解码的内存分配与 GC 抖动
+    // Bitmap 复用池，减少 PDF 渲染的内存分配与 GC 抖动
     private val bitmapPool = java.util.Collections.synchronizedList(mutableListOf<Bitmap>())
 
     private fun obtainBitmap(w: Int, h: Int, config: Bitmap.Config): Bitmap {
@@ -73,140 +76,89 @@ class LocalPdfPageLoader(
         }
     }
 
-    private fun decodeImageFile(file: File, reqWidth: Int, reqHeight: Int): Bitmap? {
-        val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        android.graphics.BitmapFactory.decodeFile(file.absolutePath, options)
-        val sampleSize = calculateInSampleSize(options, reqWidth, reqHeight)
-        options.inSampleSize = sampleSize
-        options.inJustDecodeBounds = false
-        options.inPreferredConfig = Bitmap.Config.ARGB_8888
-        val targetW = options.outWidth / sampleSize
-        val targetH = options.outHeight / sampleSize
-        
-        val requiredBytes = targetW * targetH * 4
-        synchronized(bitmapPool) {
-            val it = bitmapPool.iterator()
-            while (it.hasNext()) {
-                val b = it.next()
-                if (!b.isRecycled && b.isMutable && b.allocationByteCount >= requiredBytes) {
-                    options.inBitmap = b
-                    it.remove()
-                    break
-                }
-            }
+    /**
+     * 持锁执行 [block]。打开或渲染失败时抛出异常，由调用方决定是上报还是吞掉。
+     * 已关闭时返回 null。
+     */
+    private suspend fun <T> withRenderer(block: (PdfRenderer) -> T?): T? {
+        val result = pdfMutex.withLock {
+            if (closed) null else block(openRendererLocked())
         }
-        options.inMutable = true
-        return try {
-            android.graphics.BitmapFactory.decodeFile(file.absolutePath, options)
-        } catch (e: Exception) {
-            options.inBitmap = null
-            android.graphics.BitmapFactory.decodeFile(file.absolutePath, options)
-        }
+        // close() 若在我们持锁期间被调用，它的 tryLock 会失败，由这里补做释放
+        if (closed) releaseIfIdle()
+        return result
     }
 
-    private fun calculateInSampleSize(options: android.graphics.BitmapFactory.Options, reqWidth: Int, reqHeight: Int): Int {
-        val (height: Int, width: Int) = options.outHeight to options.outWidth
-        var inSampleSize = 1
-        
-        // 1. 根据请求的宽度和高度做缩放计算
-        if (height > reqHeight || width > reqWidth) {
-            val halfHeight: Int = height / 2
-            val halfWidth: Int = width / 2
-            while (halfHeight / inSampleSize >= reqHeight && halfWidth / inSampleSize >= reqWidth) {
-                inSampleSize *= 2
-            }
-        }
-        
-        // 2. [核心防御] 强行保障解压后的位图大小不超过 80MB (20,971,520 像素)，防止 Canvas 绘图抛出 Too Large 崩溃
-        val maxSizeBytes = 80 * 1024 * 1024L
-        while ((width.toLong() * height.toLong() * 4L) / (inSampleSize * inSampleSize) > maxSizeBytes) {
-            inSampleSize *= 2
-        }
-        
-        return inSampleSize
+    private suspend fun <T> withRendererOrNull(operation: String, block: (PdfRenderer) -> T?): T? = try {
+        withRenderer(block)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e(TAG, "$operation failed: ${e.message}")
+        null
     }
 
-    private suspend fun ensureRenderer(): PdfRenderer? = pdfMutex.withLock {
-        if (renderer != null) return renderer
-        try {
-            pfd = context.contentResolver.openFileDescriptor(uri, "r")
-            pfd?.let { renderer = PdfRenderer(it) }
-            renderer
+    private fun openRendererLocked(): PdfRenderer {
+        renderer?.let { return it }
+        val fd = context.contentResolver.openFileDescriptor(uri, "r")
+            ?: throw FileNotFoundException("cannot open pdf: $uri")
+        val opened = try {
+            PdfRenderer(fd)
         } catch (e: Exception) {
-            android.util.Log.e("PdfLoader", "Failed to open PDF Renderer: ${e.message}")
-            null
+            runCatching { fd.close() }
+            throw e
         }
+        pfd = fd
+        renderer = opened
+        return opened
     }
 
     override suspend fun getPageCount(): Int = withContext(Dispatchers.IO) {
-        ensureRenderer()?.pageCount ?: 0
+        withRendererOrNull("Open PDF") { it.pageCount } ?: 0
     }
 
     override suspend fun getPageSize(pageIndex: Int): Pair<Int, Int>? = withContext(Dispatchers.IO) {
         dimensionsCache[pageIndex]?.let { return@withContext it }
-        
-        pdfMutex.withLock {
-            val rend = renderer ?: return@withLock null
-            if (pageIndex !in 0 until rend.pageCount) return@withLock null
-            val page = rend.openPage(pageIndex)
-            val size = try {
-                page.width to page.height
-            } finally {
-                page.close()
-            }
-            dimensionsCache[pageIndex] = size
-            size
-        }
+        withRendererOrNull("Read size of page $pageIndex") { rend ->
+            if (pageIndex !in 0 until rend.pageCount) return@withRendererOrNull null
+            rend.openPage(pageIndex).use { page -> page.width to page.height }
+        }?.also { dimensionsCache[pageIndex] = it }
     }
 
     override suspend fun getPageData(pageIndex: Int, width: Int, height: Int): Any? = withContext(Dispatchers.IO) {
-        // [路径 A] 磁盘预渲染缓存优先
-        preRenderedFiles[pageIndex]?.let { file ->
-            if (file.exists()) {
-                val bitmap = decodeImageFile(file, width, height)
-                if (bitmap != null) return@withContext processEnhancement(bitmap)
-            }
-        }
+        val bitmap = withRendererOrNull("Render page $pageIndex") { rend ->
+            if (pageIndex !in 0 until rend.pageCount) return@withRendererOrNull null
+            rend.openPage(pageIndex).use { page -> renderPage(page, pageIndex, width) }
+        } ?: return@withContext null
+        // 锐化不依赖 PdfRenderer，放在锁外，避免阻塞其他页的渲染
+        processEnhancement(bitmap)
+    }
 
-        // [路径 B] 实时高清渲染
-        pdfMutex.withLock {
-            val rend = renderer ?: return@withLock null
-            if (pageIndex !in 0 until rend.pageCount) return@withLock null
-            
-            try {
-                val page = rend.openPage(pageIndex)
-                val bitmap = try {
-                    // 动态 DPI 采样：基于请求宽度与原始宽度的比例，最高 4 倍
-                    val baseScale = width.toFloat() / page.width
-                    val scale = baseScale.coerceIn(1.0f, 4.0f)
-                    
-                    val targetW = (page.width * scale).toInt().coerceAtLeast(1)
-                    val targetH = (page.height * scale).toInt().coerceAtLeast(1)
-                    
-                    // 采用最高画质配置，从复用池获取 Bitmap
-                    val bmp = obtainBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                    bmp.eraseColor(android.graphics.Color.WHITE)
-                    
-                    val matrix = Matrix().apply { postScale(scale, scale) }
-                    page.render(bmp, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    
-                    android.util.Log.d("PdfLoader", "Live Render Page $pageIndex @ ${scale}x")
-                    bmp
-                } finally {
-                    page.close()
-                }
-                processEnhancement(bitmap)
-            } catch (e: Exception) {
-                android.util.Log.e("PdfLoader", "Render error at $pageIndex: ${e.message}")
-                null
-            }
+    private fun renderPage(page: PdfRenderer.Page, pageIndex: Int, targetWidth: Int): Bitmap? {
+        val size = PdfResourceLimits.renderSize(page.width, page.height, targetWidth)
+        if (size == null) {
+            Log.w(TAG, "Page $pageIndex has unrenderable size ${page.width}x${page.height}")
+            return null
         }
+        val bmp = obtainBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
+        try {
+            bmp.eraseColor(android.graphics.Color.WHITE)
+            val matrix = Matrix().apply {
+                setScale(size.width.toFloat() / page.width, size.height.toFloat() / page.height)
+            }
+            page.render(bmp, null, matrix, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+        } catch (e: Exception) {
+            releaseBitmap(bmp)
+            throw e
+        }
+        Log.d(TAG, "Rendered page $pageIndex at ${size.width}x${size.height}")
+        return bmp
     }
 
     private fun processEnhancement(bitmap: Bitmap): Bitmap {
         return if (isSharpenEnabled) {
-            val enhanced = ImageEnhanceEngine.enhance(bitmap) { w, h, cfg -> 
-                obtainBitmap(w, h, cfg) 
+            val enhanced = ImageEnhanceEngine.enhance(bitmap) { w, h, cfg ->
+                obtainBitmap(w, h, cfg)
             }
             // 释放不再需要的原始位图
             releaseBitmap(bitmap)
@@ -221,16 +173,43 @@ class LocalPdfPageLoader(
     }
 
     override fun close() {
+        closed = true
+        releaseIfIdle()
+        dimensionsCache.clear()
+        synchronized(bitmapPool) {
+            bitmapPool.forEach { it.recycle() }
+            bitmapPool.clear()
+        }
+    }
+
+    /** 拿不到锁说明有渲染在进行，持锁方会在释放锁后再调一次这里。 */
+    private fun releaseIfIdle() {
+        if (!pdfMutex.tryLock()) return
+        try {
+            releaseResourcesLocked()
+        } finally {
+            pdfMutex.unlock()
+        }
+    }
+
+    private fun releaseResourcesLocked() {
+        // 持锁时不会有打开中的 Page，renderer.close() 不会因"页面未关闭"而失败；
+        // 两者分开 try，保证一个失败不影响另一个关闭
         try {
             renderer?.close()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to close PdfRenderer: ${e.message}")
+        }
+        renderer = null
+        try {
             pfd?.close()
-            if (sessionDir.exists()) sessionDir.deleteRecursively()
-            preRenderedFiles.clear()
-            dimensionsCache.clear()
-            synchronized(bitmapPool) {
-                bitmapPool.forEach { it.recycle() }
-                bitmapPool.clear()
-            }
-        } catch (e: Exception) { /* ignore */ }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to close PDF descriptor: ${e.message}")
+        }
+        pfd = null
+    }
+
+    private companion object {
+        const val TAG = "PdfLoader"
     }
 }
