@@ -196,6 +196,8 @@
     <string name="error_archive_entry_limit">A ZIP image entry exceeds the %1$d MB limit: %2$s</string>
     <string name="error_archive_random_access">This file is large but its source does not support random access. Re-add it through the system file picker, internal storage, or an SD card.</string>
     <string name="error_archive_open_failed">Can\'t open the comic file.</string>
+    <string name="error_pdf_encrypted">This PDF is password-protected. Password-protected PDFs aren\'t supported yet.</string>
+    <string name="error_pdf_corrupt">Can\'t read this PDF. The file may be damaged.</string>
     <string name="error_cover_source_limit">The cover source file exceeds the 64 MB limit.</string>
     <string name="error_cover_dir_invalid">The cover cache directory is invalid.</string>
     <string name="error_cover_dir_create_failed">Can\'t create the cover cache directory.</string>

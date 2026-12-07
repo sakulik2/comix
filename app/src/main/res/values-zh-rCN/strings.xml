@@ -194,6 +194,8 @@
     <string name="error_archive_entry_limit">ZIP 图片条目超过 %1$d MB 限制：%2$s</string>
     <string name="error_archive_random_access">该漫画文件较大，但当前文件来源不支持随机读取；请使用系统文件选择器、内部存储或 SD 卡重新添加</string>
     <string name="error_archive_open_failed">无法打开漫画文件</string>
+    <string name="error_pdf_encrypted">该 PDF 已加密，暂不支持打开带密码的 PDF</string>
+    <string name="error_pdf_corrupt">无法读取该 PDF，文件可能已损坏</string>
     <string name="error_cover_source_limit">封面源文件超过 64MB 限制</string>
     <string name="error_cover_dir_invalid">封面缓存目录无效</string>
     <string name="error_cover_dir_create_failed">无法创建封面缓存目录</string>

@@ -1,5 +1,8 @@
 package xyz.sakulik.comic.model.loader
 
+import xyz.sakulik.comic.utils.LocalizedThrowable
+import xyz.sakulik.comic.utils.UiText
+import java.io.IOException
 import kotlin.math.min
 import kotlin.math.sqrt
 
@@ -15,6 +18,9 @@ object PdfResourceLimits {
 
     /** 相对 PDF 页面原始尺寸（pt）的最大放大倍数 */
     const val MAX_RENDER_SCALE: Double = 4.0
+
+    /** 来源不支持随机读取时，复制到本地的镜像大小上限 */
+    const val MAX_MIRROR_BYTES: Long = ArchiveResourceLimits.MAX_MIRROR_BYTES
 
     /**
      * 按目标显示宽度计算渲染尺寸：铺满宽度，最多放大 [MAX_RENDER_SCALE] 倍，
@@ -35,3 +41,10 @@ object PdfResourceLimits {
         return PdfRenderSize(width, height)
     }
 }
+
+/** PDF 无法打开（加密、损坏等）。message 只给 logcat 看，用户看到的是 uiText。 */
+class PdfOpenException(
+    override val uiText: UiText,
+    technicalMessage: String,
+    cause: Throwable? = null
+) : IOException(technicalMessage, cause), LocalizedThrowable

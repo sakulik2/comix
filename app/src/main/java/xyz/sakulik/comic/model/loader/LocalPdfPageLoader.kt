@@ -6,14 +6,22 @@ import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import xyz.sakulik.comic.R
 import xyz.sakulik.comic.model.processor.ImageEnhanceEngine
+import xyz.sakulik.comic.utils.UiText
+import java.io.File
 import java.io.FileNotFoundException
+import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -21,6 +29,7 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * - 按目标显示宽度渲染，尺寸规则见 [PdfResourceLimits.renderSize]。
  * - [PdfRenderer] 不是线程安全的，且同一时刻只能打开一页，所有访问都经由 [pdfMutex] 串行化。
+ * - 来源 fd 不支持随机读取（部分 SAF / 云盘 provider 给的是管道）时，先复制一份本地镜像再打开。
  * - [close] 可能在渲染进行中被调用：此时只打标记，由持锁方在释放锁后负责关闭。
  */
 class LocalPdfPageLoader(
@@ -30,9 +39,10 @@ class LocalPdfPageLoader(
 
     private val pdfMutex = Mutex()
 
-    // 以下两个字段只在持有 pdfMutex 时读写
+    // 以下三个字段只在持有 pdfMutex 时读写
     private var pfd: ParcelFileDescriptor? = null
     private var renderer: PdfRenderer? = null
+    private var mirrorDir: File? = null
 
     @Volatile
     private var closed = false
@@ -77,7 +87,7 @@ class LocalPdfPageLoader(
     }
 
     /**
-     * 持锁执行 [block]。打开或渲染失败时抛出异常，由调用方决定是上报还是吞掉。
+     * 持锁执行 [block]。打开失败时抛出异常（加密、损坏等），由调用方决定是上报还是吞掉。
      * 已关闭时返回 null。
      */
     private suspend fun <T> withRenderer(block: (PdfRenderer) -> T?): T? {
@@ -100,21 +110,82 @@ class LocalPdfPageLoader(
 
     private fun openRendererLocked(): PdfRenderer {
         renderer?.let { return it }
-        val fd = context.contentResolver.openFileDescriptor(uri, "r")
-            ?: throw FileNotFoundException("cannot open pdf: $uri")
+        val fd = openSeekableDescriptorLocked()
         val opened = try {
             PdfRenderer(fd)
         } catch (e: Exception) {
             runCatching { fd.close() }
-            throw e
+            throw when (e) {
+                is SecurityException -> PdfOpenException(
+                    UiText.Res(R.string.error_pdf_encrypted),
+                    "pdf is password protected or uses an unsupported security scheme",
+                    e
+                )
+                is IOException -> PdfOpenException(
+                    UiText.Res(R.string.error_pdf_corrupt),
+                    "pdf is not in a supported format or is damaged: ${e.message}",
+                    e
+                )
+                else -> e
+            }
         }
         pfd = fd
         renderer = opened
         return opened
     }
 
+    /** PdfRenderer 要求 fd 可 seek；不可 seek 时复制本地镜像。 */
+    private fun openSeekableDescriptorLocked(): ParcelFileDescriptor {
+        mirrorDir?.let { dir ->
+            return ParcelFileDescriptor.open(File(dir, MIRROR_FILE_NAME), ParcelFileDescriptor.MODE_READ_ONLY)
+        }
+        val fd = context.contentResolver.openFileDescriptor(uri, "r")
+            ?: throw FileNotFoundException("cannot open pdf: $uri")
+        if (fd.isSeekable()) return fd
+
+        fd.close()
+        Log.i(TAG, "PDF source is not seekable, creating local mirror")
+        val mirror = createMirrorLocked()
+        return ParcelFileDescriptor.open(mirror, ParcelFileDescriptor.MODE_READ_ONLY)
+    }
+
+    private fun createMirrorLocked(): File {
+        // 每个会话独立目录：上一个阅读页的 close() 是异步的，按 uri 命名会删掉新会话的镜像
+        val dir = File(context.cacheDir, "$SESSION_DIR_PREFIX${UUID.randomUUID()}")
+        val file = File(dir, MIRROR_FILE_NAME)
+        try {
+            dir.mkdirs()
+            val input = context.contentResolver.openInputStream(uri)
+                ?: throw FileNotFoundException("cannot open pdf: $uri")
+            input.use { source ->
+                file.outputStream().use { out ->
+                    ArchiveResourceLimits.copyWithLimit(source, out, PdfResourceLimits.MAX_MIRROR_BYTES)
+                }
+            }
+        } catch (e: ArchiveLimitExceededException) {
+            dir.deleteRecursively()
+            throw ArchiveRandomAccessRequiredException(
+                UiText.Res(R.string.error_archive_random_access),
+                "pdf source is not seekable and exceeds ${PdfResourceLimits.MAX_MIRROR_BYTES} bytes"
+            )
+        } catch (e: Exception) {
+            dir.deleteRecursively()
+            throw e
+        }
+        mirrorDir = dir
+        return file
+    }
+
+    private fun ParcelFileDescriptor.isSeekable(): Boolean = try {
+        Os.lseek(fileDescriptor, 0, OsConstants.SEEK_SET)
+        true
+    } catch (e: ErrnoException) {
+        false
+    }
+
+    /** 打开失败时抛出带本地化文案的异常，让阅读页显示具体原因而不是"没有页面"。 */
     override suspend fun getPageCount(): Int = withContext(Dispatchers.IO) {
-        withRendererOrNull("Open PDF") { it.pageCount } ?: 0
+        withRenderer { it.pageCount } ?: 0
     }
 
     override suspend fun getPageSize(pageIndex: Int): Pair<Int, Int>? = withContext(Dispatchers.IO) {
@@ -207,9 +278,14 @@ class LocalPdfPageLoader(
             Log.w(TAG, "Failed to close PDF descriptor: ${e.message}")
         }
         pfd = null
+        mirrorDir?.deleteRecursively()
+        mirrorDir = null
     }
 
     private companion object {
         const val TAG = "PdfLoader"
+        // ComicApplication 启动时按此前缀清理残留目录
+        const val SESSION_DIR_PREFIX = "pdf_session_"
+        const val MIRROR_FILE_NAME = "mirror.pdf"
     }
 }
