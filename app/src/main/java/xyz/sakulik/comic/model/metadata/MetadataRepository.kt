@@ -32,16 +32,21 @@ class MetadataRepository(private val context: android.content.Context) {
     /**
      * @param keyword 搜索关键词
      * @param strategy 刮削引擎选择策略
+     * @param collectedEdition 本地文件是否为合订本（TPB/HC/Omnibus）；决定 ComicVine 的搜索顺序
      * @throws ScrapeException 所有被选中的源都失败时抛出
      */
-    suspend fun searchComic(keyword: String, strategy: ScrapeStrategy): List<ScrapedComicInfo> =
+    suspend fun searchComic(
+        keyword: String,
+        strategy: ScrapeStrategy,
+        collectedEdition: Boolean = false
+    ): List<ScrapedComicInfo> =
         withContext(Dispatchers.IO) {
             // SMART 模式下两个源互不依赖，必须并发；串行会让用户先等满 ComicVine 的 15 秒超时
             val fetchers: List<suspend () -> List<ScrapedComicInfo>> = when (strategy) {
-                ScrapeStrategy.COMIC_VINE_ONLY -> listOf({ searchComicVine(keyword) })
+                ScrapeStrategy.COMIC_VINE_ONLY -> listOf({ searchComicVine(keyword, collectedEdition) })
                 ScrapeStrategy.BANGUMI_ONLY -> listOf({ searchBangumi(keyword) })
                 ScrapeStrategy.SMART_FALLBACK -> listOf(
-                    { searchComicVine(keyword) },
+                    { searchComicVine(keyword, collectedEdition) },
                     { searchBangumi(keyword) }
                 )
             }
@@ -102,7 +107,18 @@ class MetadataRepository(private val context: android.content.Context) {
             }
         }
 
-    private suspend fun searchComicVine(keyword: String): List<ScrapedComicInfo> {
+    /**
+     * ComicVine 的搜索结果里没有卷号与卷标题，对于合订本（TPB/HC/Omnibus）
+     * 按 volume 名搜索会选中一个和书名对不上的条目：Absolute Superman 在
+     * ComicVine 上有 5 个同名 volume，只有 issue 名 "Vol. 1: Last Dust of
+     * Krypton" 才能区分。
+     *
+     * 所以合订本按「含卷标题的完整关键词」先搜 issue，再补 volume 结果兜底。
+     */
+    private suspend fun searchComicVine(
+        keyword: String,
+        collectedEdition: Boolean
+    ): List<ScrapedComicInfo> {
         val key = RetrofitClient.comicVineApiKey()
         if (key.isNullOrBlank()) {
             throw ScrapeException(
@@ -111,14 +127,17 @@ class MetadataRepository(private val context: android.content.Context) {
             )
         }
 
-        // search 端点的 volume 与 issue 只有基础字段，不传 field_list（它不支持，传了会截断结果）
-        val volumeResults = searchComicVineResource(keyword, resources = "volume")
-        // issue 结果是可选的增强，失败不应拖垮 volume 结果
         val issueResults = runCatching {
             searchComicVineResource(keyword, resources = "issue")
         }.getOrDefault(emptyList())
 
-        return volumeResults + issueResults
+        if (collectedEdition && issueResults.any { it.volumeNumber != null }) {
+            // issue 名里带得出卷号，说明命中了合订本条目，volume 结果只会引入噪声
+            return issueResults
+        }
+
+        val volumeResults = searchComicVineResource(keyword, resources = "volume")
+        return issueResults + volumeResults
     }
 
     private suspend fun searchComicVineResource(

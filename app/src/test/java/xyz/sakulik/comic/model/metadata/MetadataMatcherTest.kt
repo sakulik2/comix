@@ -75,10 +75,11 @@ class MetadataMatcherTest {
     }
 
     @Test
-    fun `年份冲突会被扣分`() {
+    fun `年份对不上不扣分`() {
+        // ComicVine 的 start_year 是系列起始年，与本条目的发行年常常不一致
         val withWrongYear = MetadataMatcher.score(comic(year = "2011"), result("Batman", year = "1999"))
         val withoutYear = MetadataMatcher.score(comic(year = "2011"), result("Batman"))
-        assert(withoutYear > withWrongYear)
+        assertEquals(withoutYear, withWrongYear)
     }
 
     @Test

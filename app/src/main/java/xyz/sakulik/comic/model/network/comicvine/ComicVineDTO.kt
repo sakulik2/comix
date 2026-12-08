@@ -48,6 +48,7 @@ data class ComicVineSearchResultItem(
 ) {
     fun toDomainModel(): ScrapedComicInfo {
         val titleStr = if (resourceType == "issue") volume?.name.orEmpty() else name.orEmpty()
+        val issueName = name?.takeIf { resourceType == "issue" }
         return ScrapedComicInfo(
             title = titleStr,
             coverUrl = image?.originalUrl ?: image?.superUrl,
@@ -60,8 +61,10 @@ data class ComicVineSearchResultItem(
             region = ComicRegion.COMIC,
             format = FormatInference.infer(titleStr),
             remoteId = volume?.id?.toString() ?: id.toString(),
-            issueTitle = if (resourceType == "issue") name else null,
+            issueTitle = issueName,
             issueNumber = if (resourceType == "issue") issueNumber?.toFloatOrNull() else null,
+            // 合订本的期名形如 "Vol. 1: Last Dust of Krypton"，卷号要从这里取
+            volumeNumber = issueName?.let { FormatInference.volumeNumberFromTitle(it) },
             year = startYear
         )
     }

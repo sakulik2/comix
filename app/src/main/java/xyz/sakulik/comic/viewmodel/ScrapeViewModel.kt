@@ -58,6 +58,13 @@ class ScrapeViewModel(
     // 缓存目标漫画实体，用于后续更新数据库
     private var targetComic: ComicEntity? = null
 
+    private val COLLECTED_FORMATS = setOf(
+        ComicFormat.TPB,
+        ComicFormat.HC,
+        ComicFormat.OMNIBUS,
+        ComicFormat.TANKOBON
+    )
+
     fun loadAndInit(comicId: Long) {
         viewModelScope.launch {
             val comic = dao.getComicById(comicId) ?: return@launch
@@ -101,7 +108,11 @@ class ScrapeViewModel(
             _selectedVolume.value = null
             _error.value = null
             try {
-                _searchResults.value = repository.searchComic(query, _selectedStrategy.value)
+                _searchResults.value = repository.searchComic(
+                    keyword = query,
+                    strategy = _selectedStrategy.value,
+                    collectedEdition = targetComic?.format in COLLECTED_FORMATS
+                )
             } catch (e: ScrapeException) {
                 _error.value = e.uiText
             } catch (e: Exception) {

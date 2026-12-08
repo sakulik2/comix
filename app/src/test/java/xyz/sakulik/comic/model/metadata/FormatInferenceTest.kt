@@ -54,4 +54,31 @@ class FormatInferenceTest {
         assertEquals(null, FormatInference.seriesVolume("Batman"))
         assertEquals(null, FormatInference.seriesVolume("Saga"))
     }
+
+    @Test
+    fun `从合订本卷标题提取卷号与卷标题`() {
+        // ComicVine 的 TPB 名称形如 "Vol. 1: Last Dust of Krypton"
+        assertEquals(1f, FormatInference.volumeNumberFromTitle("Vol. 1: Last Dust of Krypton"))
+        assertEquals(3f, FormatInference.volumeNumberFromTitle("Vol. 3 - The Neverending Begins"))
+        assertEquals("Last Dust of Krypton", FormatInference.volumeTitleFromName("Vol. 1: Last Dust of Krypton"))
+        assertEquals(
+            "The Neverending Begins",
+            FormatInference.volumeTitleFromName("Vol. 3 - The Neverending Begins")
+        )
+    }
+
+    @Test
+    fun `卷标题不含 Vol 前缀时原样保留`() {
+        assertEquals(null, FormatInference.volumeNumberFromTitle("The Neverending Begins"))
+        assertEquals("The Neverending Begins", FormatInference.volumeTitleFromName("The Neverending Begins"))
+    }
+
+    @Test
+    fun `正传单期的名字不会被当成卷标题`() {
+        // "Last Dust of Krypton - Part One" 没有 Vol. 前缀，卷号应为空
+        assertEquals(
+            null,
+            FormatInference.volumeNumberFromTitle("Last Dust of Krypton - Part One: Down in the Dirt")
+        )
+    }
 }

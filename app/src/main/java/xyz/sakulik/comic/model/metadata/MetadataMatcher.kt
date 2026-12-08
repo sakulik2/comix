@@ -14,13 +14,13 @@ object MetadataMatcher {
     /** 低于这个分数视为「不可信匹配」，宁可不动数据也不要改错书名 */
     const val MIN_MATCH_SCORE = 60
 
-    /** 超过这个分差时，第一名足以胜过第二名，不需要额外的年份/期号校验 */
-    private const val UNAMBIGUOUS_MARGIN = 40
-
     data class Match(val info: ScrapedComicInfo, val score: Int)
 
     /**
      * 为所有候选打分并选出最佳匹配；最高分低于阈值时返回 null。
+     *
+     * 分数相同意味着打分无法区分这几个候选。此时只有「本地数据能唯一指向其中一个」
+     * 才接受，否则宁可不动——随便挑一个会把用户的卷号改错。
      */
     fun pickBest(comic: ComicEntity, candidates: List<ScrapedComicInfo>): Match? {
         if (candidates.isEmpty()) return null
@@ -30,17 +30,60 @@ object MetadataMatcher {
         val best = scored.first()
         if (best.score < MIN_MATCH_SCORE) return null
 
-        // 存在并列第一名时，不能随便挑一个改掉用户的系列名
-        val runnerUp = scored.getOrNull(1)
-        if (runnerUp != null && runnerUp.score == best.score) return null
+        val tied = scored.filter { it.score == best.score }
+        if (tied.size > 1 && !localDataIsUnique(comic, tied.map { it.info })) return null
         return best
+    }
+
+    /**
+     * 并列候选中，本地卷号或卷标题是否只指向其中一个。
+     * 本地什么都没给时无法区分，返回 false。
+     */
+    private fun localDataIsUnique(comic: ComicEntity, tied: List<ScrapedComicInfo>): Boolean {
+        if (comic.volumeNumber != null) {
+            val byVolume = tied.filter { it.volumeNumber == comic.volumeNumber }
+            if (byVolume.size == 1) return true
+        }
+        val localTitle = comic.issueTitle?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return false
+        val byTitle = tied.filter { it.issueTitle?.trim()?.lowercase() == localTitle }
+        return byTitle.size == 1
     }
 
     fun score(comic: ComicEntity, result: ScrapedComicInfo): Int {
         var score = scoreTitle(comic, result)
+        score += scoreVolumeIdentity(comic, result)
         score += scoreYear(comic, result)
         score += scoreFormat(comic, result)
         score += scoreDistinctiveTokens(comic, result)
+        return score
+    }
+
+    /**
+     * 卷号与卷标题的区分。
+     *
+     * 同名系列（Absolute Superman 在 ComicVine 上有 5 个 volume）以及同系列
+     * 不同卷（Vol. 1 / Vol. 3）只能靠这两个信号分开：年份和系列名都可能完全相同。
+     * 卷标题来自 ComicVine issue 的 name（"Vol. 1: Last Dust of Krypton"）。
+     */
+    private fun scoreVolumeIdentity(comic: ComicEntity, result: ScrapedComicInfo): Int {
+        var score = 0
+
+        val localVolume = comic.volumeNumber
+        val remoteVolume = result.volumeNumber
+        if (localVolume != null && remoteVolume != null) {
+            score += if (localVolume == remoteVolume) 50 else -70
+        }
+
+        val localTitle = comic.issueTitle?.trim().orEmpty()
+        val remoteTitle = result.issueTitle?.trim().orEmpty()
+        if (localTitle.isNotEmpty() && remoteTitle.isNotEmpty()) {
+            score += when {
+                localTitle.equals(remoteTitle, ignoreCase = true) -> 60
+                remoteTitle.contains(localTitle, ignoreCase = true) -> 40
+                localTitle.contains(remoteTitle, ignoreCase = true) -> 30
+                else -> 0
+            }
+        }
         return score
     }
 
@@ -64,6 +107,13 @@ object MetadataMatcher {
         return if (overlap * 2 >= localTokens.size) 25 else 0
     }
 
+    /**
+     * 年份只加分不扣分。
+     *
+     * ComicVine 的 start_year 是「系列起始年」，不是单本合订本的发行年：
+     * Absolute Superman 的 5 个 volume 全是 2025，拿本地的 2024 去比会误杀。
+     * 所以两边对得上才加权，对不上保持中性。
+     */
     private fun scoreYear(comic: ComicEntity, result: ScrapedComicInfo): Int {
         val localYear = comic.year?.trim()?.takeIf { it.isNotEmpty() } ?: return 0
         val remoteYear = result.year?.trim()?.takeIf { it.isNotEmpty() } ?: return 0
@@ -71,7 +121,7 @@ object MetadataMatcher {
             remoteYear == localYear -> 80
             // 同一系列的不同年代表（"2011" vs "2011-2012"）
             remoteYear.split('-').any { it.trim() == localYear } -> 60
-            else -> -30
+            else -> 0
         }
     }
 
@@ -92,10 +142,15 @@ object MetadataMatcher {
 
     /**
      * 区分同名不同时期作品的特征词（如 New 52）；两边都有才加分，一边有一边无不加分。
+     *
+     * "absolute" 不在此列：它是 Absolute 系列名的一部分，每个候选都含，
+     * 放进特征词只会给所有候选同时加分，没有任何区分作用。
      */
     private fun scoreDistinctiveTokens(comic: ComicEntity, result: ScrapedComicInfo): Int {
         val haystack = buildString {
             append(result.title)
+            append(' ')
+            append(result.issueTitle.orEmpty())
             append(' ')
             append(result.summary.orEmpty())
         }.lowercase()
@@ -112,7 +167,7 @@ object MetadataMatcher {
 
     private val DISTINCTIVE_TOKENS = listOf(
         "new 52", "n52", "rebirth", "ultimate", "all-new", "all new",
-        "deluxe", "absolute", "later printing"
+        "deluxe", "later printing"
     )
 
     private val TOKEN_SEPARATOR = Regex("""[^\p{L}\p{N}]+""")

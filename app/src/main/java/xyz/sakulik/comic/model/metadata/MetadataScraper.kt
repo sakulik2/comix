@@ -49,7 +49,11 @@ object MetadataScraper {
 
             try {
                 val query = buildQuery(comic)
-                val candidates = repository.searchComic(query, ScrapeStrategy.SMART_FALLBACK)
+                val candidates = repository.searchComic(
+                    keyword = query,
+                    strategy = ScrapeStrategy.SMART_FALLBACK,
+                    collectedEdition = comic.format in COLLECTED_FORMATS
+                )
 
                 val match = MetadataMatcher.pickBest(comic, candidates)
                     ?: return@withContext AutoScrapeResult.NoConfidentMatch
@@ -174,14 +178,25 @@ object MetadataScraper {
         )
     }
 
-    private fun buildQuery(comic: ComicEntity): String {
+    /**
+     * 搜索词。
+     *
+     * 单期带上期号，合订本带上卷号与卷标题：ComicVine 的 volume 名不区分卷，
+     * 只有 issue 名 "Vol. 1: Last Dust of Krypton" 能唯一定位到某一卷。
+     */
+    internal fun buildQuery(comic: ComicEntity): String {
         val series = comic.seriesName.ifBlank { FilenameCleaner.clean(comic.title) }
-        return when {
-            comic.format == ComicFormat.TPB && comic.volumeNumber != null ->
-                "$series Vol. ${comic.volumeNumber.formatNumber()}"
-            comic.issueNumber != null -> "$series ${comic.issueNumber.formatNumber()}"
-            else -> series
+        if (comic.format !in COLLECTED_FORMATS) {
+            return comic.issueNumber?.let { "$series ${it.formatNumber()}" } ?: series
         }
+
+        val volumeLabel = comic.volumeNumber?.let { "Vol. ${it.formatNumber()}" }
+            ?: return series
+        val volumeTitle = comic.issueTitle
+            ?.let { FormatInference.volumeTitleFromName(it) }
+            ?.takeIf { it.isNotEmpty() && !it.equals(series, ignoreCase = true) }
+
+        return if (volumeTitle != null) "$series $volumeLabel $volumeTitle" else "$series $volumeLabel"
     }
 
     private fun Float.formatNumber(): String = if (this % 1f == 0f) toInt().toString() else toString()

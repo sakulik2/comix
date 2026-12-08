@@ -34,5 +34,17 @@ internal object FormatInference {
     fun seriesVolume(title: String): Float? =
         SERIES_VOLUME.find(title)?.groupValues?.getOrNull(1)?.toFloatOrNull()
 
+    /**
+     * 从合订本卷标题里提取卷号：ComicVine 的 TPB 名称形如
+     * "Vol. 1: Last Dust of Krypton"，卷号在开头，卷标题在冒号之后。
+     */
+    fun volumeNumberFromTitle(title: String): Float? =
+        LEADING_VOLUME.find(title)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+
+    /** 去掉 "Vol. N:" 前缀后的卷标题 */
+    fun volumeTitleFromName(name: String): String =
+        LEADING_VOLUME.replace(name, "").trim().trimStart(':', '-', '—').trim()
+
     private val SERIES_VOLUME = Regex("""(?i)\bvol(?:ume)?\.?\s*(\d+)""")
+    private val LEADING_VOLUME = Regex("""(?i)^\s*vol(?:ume)?\.?\s*(\d+)\s*[:\-—]?""")
 }
