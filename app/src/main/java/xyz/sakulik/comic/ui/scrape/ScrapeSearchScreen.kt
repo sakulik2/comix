@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.res.stringResource
@@ -28,6 +29,7 @@ import xyz.sakulik.comic.model.metadata.ScrapeSource
 import xyz.sakulik.comic.model.metadata.ScrapeStrategy
 import xyz.sakulik.comic.viewmodel.ScrapeStep
 import xyz.sakulik.comic.viewmodel.ScrapeViewModel
+import xyz.sakulik.comic.utils.resolve
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -42,6 +44,7 @@ fun ScrapeSearchScreen(
     val strategy by viewModel.selectedStrategy.collectAsState()
     val currentStep by viewModel.currentStep.collectAsState()
     val selectedVolume by viewModel.selectedVolume.collectAsState()
+    val error by viewModel.error.collectAsState()
 
     // 初始加载：拉取这条漫画的原始身世
     LaunchedEffect(comicId) {
@@ -142,9 +145,20 @@ fun ScrapeSearchScreen(
 
             if (searchResults.isEmpty() && !isSearching) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    // 请求失败要如实说失败，不能落进「没有搜到」那条分支
+                    val context = LocalContext.current
+                    val errorText = error?.let {
+                        stringResource(R.string.settings_error_prefix, it.resolve(context))
+                    }
                     Text(
-                        stringResource(if (currentStep == ScrapeStep.VOLUME) R.string.scrape_no_series_found else R.string.scrape_no_issues_found),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = errorText ?: stringResource(
+                            if (currentStep == ScrapeStep.VOLUME) R.string.scrape_no_series_found
+                            else R.string.scrape_no_issues_found
+                        ),
+                        color = if (errorText != null) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.padding(24.dp)
                     )
                 }
             } else {
@@ -163,8 +177,8 @@ fun ScrapeSearchScreen(
                                     if (currentStep == ScrapeStep.VOLUME) {
                                         viewModel.selectVolume(result)
                                     } else {
-                                        viewModel.applyMetadataBySelection(result) {
-                                            onBack()
+                                        viewModel.applyMetadataBySelection(result) { ok ->
+                                            if (ok) onBack()
                                         }
                                     }
                                 },

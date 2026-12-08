@@ -333,7 +333,15 @@ class ReaderViewModel(
                 currentEntity = updated // 同步内存状态
 
                 // 5. 对接：触发 ComicInfo.xml 同级导出
-                xyz.sakulik.comic.model.metadata.LocalComicInfoWriter.writeCompanionXml(getApplication(), updated)
+                // 封面已经换好，写伴生文件失败不影响主流程，但必须留痕而不是假装成功
+                val xmlWritten = xyz.sakulik.comic.model.metadata.LocalComicInfoWriter
+                    .writeCompanionXml(getApplication(), updated)
+                if (!xmlWritten) {
+                    android.util.Log.w(
+                        "ReaderViewModel",
+                        "Cover updated but ComicInfo.xml could not be written for ${entity.uri}"
+                    )
+                }
                 
                 withContext(Dispatchers.Main) {
                     onComplete(true)

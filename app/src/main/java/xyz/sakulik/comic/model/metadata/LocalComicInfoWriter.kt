@@ -4,53 +4,57 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import android.util.Xml
-import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import xyz.sakulik.comic.model.db.ComicEntity
-import java.io.File
-import java.io.FileOutputStream
-import java.io.StringWriter
+import xyz.sakulik.comic.model.db.ComicFormat
+import xyz.sakulik.comic.model.db.ComicRegion
 
 /**
  * 负责将 ComicEntity 的元数据导出为标准的 ComicInfo.xml
  */
 object LocalComicInfoWriter {
 
+    /** ComicInfo 的 Pages 列表上限：完整列目录没有意义，只要标出封面所在位置即可 */
+    private const val MAX_PAGE_ENTRIES = 1
+
     /**
      * 生成 XML 字符串
      */
     fun generateXml(comic: ComicEntity): String {
-        val writer = StringWriter()
+        val writer = java.io.StringWriter()
         val serializer = Xml.newSerializer()
         try {
             serializer.setOutput(writer)
             serializer.startDocument("UTF-8", true)
             serializer.setFeature("http://xmlpull.org/v1/doc/features.html#indent-output", true)
-            
+
             serializer.startTag(null, "ComicInfo")
-            
+
             writeTag(serializer, "Title", comic.issueTitle ?: comic.title)
             writeTag(serializer, "Series", comic.seriesName)
-            writeTag(serializer, "Number", comic.issueNumber?.toString())
+
+            // Number 是「期号」；合订本没有期号，卷次写 Volume，不能把两者混用
+            val isCollected = comic.format in COLLECTED_FORMATS
+            writeTag(serializer, "Number", if (!isCollected) comic.issueNumber?.formatNumber() else null)
+            writeTag(serializer, "Volume", comic.volumeNumber?.toInt()?.takeIf { it > 0 }?.toString())
             writeTag(serializer, "Writer", comic.authors)
             writeTag(serializer, "Publisher", comic.publisher)
             writeTag(serializer, "Genre", comic.genres)
             writeTag(serializer, "Summary", comic.summary)
             writeTag(serializer, "Year", comic.year)
             writeTag(serializer, "CommunityRating", comic.rating?.toString())
-            writeTag(serializer, "Manga", if (comic.region == xyz.sakulik.comic.model.db.ComicRegion.MANGA) "Yes" else "No")
+            writeTag(serializer, "Manga", if (comic.region == ComicRegion.MANGA) "Yes" else "No")
+            writeTag(serializer, "PageCount", comic.totalPages.takeIf { it > 0 }?.toString())
 
-            // 写入 Pages 信息，标记封面
-            if (comic.customCoverPage != null || comic.totalPages > 0) {
+            // 只标出封面页，避免为每一页生成一个 <Page> 节点
+            val coverIndex = comic.customCoverPage?.takeIf { it >= 0 }
+            if (coverIndex != null) {
                 serializer.startTag(null, "Pages")
-                val total = if (comic.totalPages > 0) comic.totalPages else 1
-                for (i in 0 until total) {
+                repeat(minOf(MAX_PAGE_ENTRIES, comic.totalPages.coerceAtLeast(1))) {
                     serializer.startTag(null, "Page")
-                    serializer.attribute(null, "Image", i.toString())
-                    if (i == (comic.customCoverPage ?: 0)) {
-                        serializer.attribute(null, "Type", "FrontCover")
-                    }
+                    serializer.attribute(null, "Image", coverIndex.toString())
+                    serializer.attribute(null, "Type", "FrontCover")
                     serializer.endTag(null, "Page")
                 }
                 serializer.endTag(null, "Pages")
@@ -66,12 +70,30 @@ object LocalComicInfoWriter {
     }
 
     private fun writeTag(serializer: org.xmlpull.v1.XmlSerializer, tag: String, value: String?) {
-        if (!value.isNullOrEmpty()) {
-            serializer.startTag(null, tag)
-            serializer.text(value)
-            serializer.endTag(null, tag)
+        if (value.isNullOrEmpty()) return
+        serializer.startTag(null, tag)
+        // 作者名和简介里常有 & 与 <，XmlSerializer 不会自动转义，手写出来会是非法 XML
+        serializer.text(value.toXmlText())
+        serializer.endTag(null, tag)
+    }
+
+    /** 去掉 XML 1.0 不允许的控制字符，再转义五个预定义实体 */
+    internal fun String.toXmlText(): String = buildString(length) {
+        for (ch in this@toXmlText) {
+            when (ch) {
+                '&' -> append("&amp;")
+                '<' -> append("&lt;")
+                '>' -> append("&gt;")
+                '"' -> append("&quot;")
+                '\'' -> append("&apos;")
+                // XML 1.0 合法范围：\t \n \r 以及 >= 0x20
+                '\t', '\n', '\r' -> append(ch)
+                else -> if (ch >= ' ') append(ch)
+            }
         }
     }
+
+    private fun Float.formatNumber(): String = if (this % 1f == 0f) toInt().toString() else toString()
 
     /**
      * 尝试在漫画文件同级目录下写入 .xml 文件（主要针对 PDF/CBR）
@@ -81,81 +103,23 @@ object LocalComicInfoWriter {
             val xml = generateXml(comic)
             if (xml.isEmpty()) return@withContext false
 
-            val uri = Uri.parse(comic.location)
-            if (uri.scheme == "content") {
-                if (android.provider.DocumentsContract.isDocumentUri(context, uri)) {
-                    val documentId = android.provider.DocumentsContract.getDocumentId(uri)
-                    val parentDocumentId = if (documentId.contains("/")) {
-                        documentId.substringBeforeLast("/")
-                    } else {
-                        null
-                    }
-                    
-                    val persistedUris = context.contentResolver.persistedUriPermissions.map { it.uri }
-                    var treeUri: Uri? = null
-                    var matchedParentDocId: String? = parentDocumentId
-                    
-                    for (persistedUri in persistedUris) {
-                        if (persistedUri.authority == uri.authority) {
-                            try {
-                                val treeDocId = android.provider.DocumentsContract.getTreeDocumentId(persistedUri)
-                                if (documentId.startsWith(treeDocId)) {
-                                    treeUri = persistedUri
-                                    if (matchedParentDocId == null) {
-                                        matchedParentDocId = treeDocId
-                                    }
-                                    break
-                                }
-                            } catch (e: Exception) {}
-                        }
-                    }
-                    
-                    if (treeUri != null && matchedParentDocId != null) {
-                        val childrenUri = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, matchedParentDocId)
-                        var existingXmlUri: Uri? = null
-                        context.contentResolver.query(
-                            childrenUri,
-                            arrayOf(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID, android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-                            null, null, null
-                        )?.use { cursor ->
-                            val idIndex = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                            val nameIndex = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                            while (cursor.moveToNext()) {
-                                val name = cursor.getString(nameIndex)
-                                if (name.equals("ComicInfo.xml", ignoreCase = true)) {
-                                    val docId = cursor.getString(idIndex)
-                                    existingXmlUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                                    break
-                                }
-                            }
-                        }
-                        
-                        val targetUri = existingXmlUri ?: android.provider.DocumentsContract.createDocument(
-                            context.contentResolver,
-                            android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, matchedParentDocId),
-                            "text/xml",
-                            "ComicInfo.xml"
-                        )
-                        
-                        targetUri?.let {
-                            context.contentResolver.openOutputStream(it)?.use { out ->
-                                out.write(xml.toByteArray())
-                            }
-                            return@withContext true
-                        }
-                    }
-                }
-                return@withContext false
-            } else {
-                // 普通文件路径
-                val file = File(comic.location)
-                val xmlFile = File(file.parent, "ComicInfo.xml")
-                xmlFile.writeText(xml)
-                return@withContext true
-            }
+            val comicUri = Uri.parse(comic.location)
+            val targetUri = ComicInfoCompanion.locate(context, comicUri, create = true)
+                ?: return@withContext false
+            context.contentResolver.openOutputStream(targetUri)?.use { out ->
+                out.write(xml.toByteArray())
+            } ?: return@withContext false
+            true
         } catch (e: Exception) {
             Log.e("ComicInfoWriter", "Failed to write companion XML", e)
+            false
         }
-        false
     }
+
+    private val COLLECTED_FORMATS = setOf(
+        ComicFormat.TPB,
+        ComicFormat.HC,
+        ComicFormat.OMNIBUS,
+        ComicFormat.TANKOBON
+    )
 }

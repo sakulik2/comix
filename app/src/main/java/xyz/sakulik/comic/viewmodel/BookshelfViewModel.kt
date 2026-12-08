@@ -26,8 +26,10 @@ import xyz.sakulik.comic.model.network.ComicApiService
 import xyz.sakulik.comic.model.network.RetrofitClient
 import xyz.sakulik.comic.model.loader.RemoteCacheManager
 import xyz.sakulik.comic.model.loader.RemoteResourceLimits
+import xyz.sakulik.comic.model.metadata.AutoScrapeResult
 import xyz.sakulik.comic.model.metadata.FilenameCleaner
 import xyz.sakulik.comic.model.metadata.MetadataRepository
+import xyz.sakulik.comic.model.metadata.MetadataScraper
 import xyz.sakulik.comic.model.metadata.ScrapeStrategy
 import xyz.sakulik.comic.worker.LibraryScanWorker
 import androidx.work.ExistingWorkPolicy
@@ -395,11 +397,16 @@ class BookshelfViewModel(
     fun autoScrape(comic: ComicEntity) {
         viewModelScope.launch {
             _autoScrapeState.value = AutoScrapeState.Loading(comic.id)
-            try {
-                xyz.sakulik.comic.model.metadata.MetadataScraper.autoScrape(getApplication(), comic)
-                _autoScrapeState.value = AutoScrapeState.Done(comic.id)
-            } catch (e: Exception) {
-                _autoScrapeState.value = AutoScrapeState.Error(comic.id, e.toUiText())
+            when (val result = MetadataScraper.autoScrape(getApplication(), comic)) {
+                is AutoScrapeResult.Applied ->
+                    _autoScrapeState.value = AutoScrapeState.Done(comic.id)
+                AutoScrapeResult.NoConfidentMatch ->
+                    _autoScrapeState.value = AutoScrapeState.Error(
+                        comic.id,
+                        UiText.Res(R.string.scrape_no_match)
+                    )
+                is AutoScrapeResult.Failed ->
+                    _autoScrapeState.value = AutoScrapeState.Error(comic.id, result.text)
             }
         }
     }

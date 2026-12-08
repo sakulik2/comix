@@ -1,10 +1,12 @@
 package xyz.sakulik.comic.model.network
 
 import android.content.Context
+import kotlinx.coroutines.flow.first
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
+import xyz.sakulik.comic.model.preferences.SettingsDataStore
 import java.util.concurrent.TimeUnit
 
 /**
@@ -23,6 +25,26 @@ object RetrofitClient {
         private set
 
     @Volatile private var okHttpClient: OkHttpClient? = null
+
+    /** 提供给拦截器读取；同模块可见即可，避免公开明文凭据 */
+    internal fun comicVineApiKey(): String? = cachedComicVineKey
+
+    /**
+     * 从加密存储读取凭据并注入。
+     *
+     * 必须由每个「可能先于 ViewModel 启动」的入口自行调用：
+     * WorkManager 在进程被系统回收后会独立拉起 LibraryScanWorker，那条路径不经过
+     * BookshelfViewModel.init，否则 ComicVine 请求会静默丢失 api_key。
+     */
+    suspend fun ensureCredentialsLoaded(context: Context) {
+        if (cachedComicVineKey != null) return
+        val appContext = context.applicationContext
+        updateCredentials(
+            comicVineKey = SettingsDataStore.getComicVineApiKeyFlow(appContext).first(),
+            comixToken = SettingsDataStore.getComicApiTokenFlow(appContext).first(),
+            comixBaseUrl = SettingsDataStore.getComicApiBaseUrlFlow(appContext).first()
+        )
+    }
 
     /** 当任何一个 API 密钥更新时调用，同时使现有客户端失效以便下次重建 */
     fun updateCredentials(comicVineKey: String?, comixToken: String?, comixBaseUrl: String?) {

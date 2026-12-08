@@ -183,6 +183,9 @@
     <string name="scrape_no_issues_found">该系列下暂无匹配分期</string>
     <string name="scrape_source_comic_vine">ComicVine 数据库</string>
     <string name="scrape_source_bangumi">Bangumi 番组计划</string>
+    <string name="scrape_no_match">没有找到足够可靠的匹配，请尝试手动刮削页面</string>
+    <string name="scrape_not_configured">请先在设置中填写 ComicVine API Key，或改用无需 Key 的数据源</string>
+    <string name="scrape_request_failed">元数据请求失败：%1$s</string>
     <string name="cd_search">搜索</string>
 
     <!-- ===== 错误详情（非 UI 层抛出） ===== -->

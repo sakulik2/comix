@@ -2,207 +2,246 @@ package xyz.sakulik.comic.model.metadata
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import xyz.sakulik.comic.R
 import xyz.sakulik.comic.model.db.AppDatabase
 import xyz.sakulik.comic.model.db.ComicEntity
 import xyz.sakulik.comic.model.db.ComicFormat
 import xyz.sakulik.comic.model.loader.ArchiveResourceLimits
+import xyz.sakulik.comic.model.network.RetrofitClient
+import xyz.sakulik.comic.utils.UiText
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+
+/**
+ * 自动刮削的结果。
+ *
+ * 必须是可区分的返回值而不是 Unit：调用方要能分辨「已应用」「无可靠匹配」「请求失败」，
+ * 断网、401 与正常的空结果不能被报告成同一种状态。
+ */
+sealed interface AutoScrapeResult {
+    data class Applied(val seriesName: String) : AutoScrapeResult
+
+    /** 请求正常但没有任何候选达到 [MetadataMatcher.MIN_MATCH_SCORE] */
+    data object NoConfidentMatch : AutoScrapeResult
+
+    data class Failed(val text: UiText) : AutoScrapeResult
+}
 
 /**
  * 核心刮削调度引擎 —— 解耦自 ViewModel，允许在 Worker 中异步静默执行
  */
 object MetadataScraper {
-    private val client = OkHttpClient()
 
-    suspend fun autoScrape(context: Context, comic: ComicEntity) = withContext(Dispatchers.IO) {
-        val dao = AppDatabase.getDatabase(context).comicDao()
-        val repository = MetadataRepository(context)
+    private val client: OkHttpClient by lazy { OkHttpClient() }
 
-        // [核心改进] 搜索词动态生成
-        val precisionQuery = when {
-            comic.format == ComicFormat.TPB && comic.volumeNumber != null -> {
-                //\ 如果是合订本，搜索词带上 Vol 帮助命中合订本卷集
-                val volStr = if (comic.volumeNumber % 1f == 0f) comic.volumeNumber.toInt() else comic.volumeNumber
-                "${comic.seriesName} Vol. $volStr"
-            }
-            comic.issueNumber != null -> {
-                // 如果是单期，带上期号
-                val issStr = if (comic.issueNumber % 1f == 0f) comic.issueNumber.toInt() else comic.issueNumber
-                "${comic.seriesName} $issStr"
-            }
-            else -> {
-                comic.seriesName.ifEmpty { FilenameCleaner.clean(comic.title) }
+    suspend fun autoScrape(context: Context, comic: ComicEntity): AutoScrapeResult =
+        withContext(Dispatchers.IO) {
+            // 后台 Worker 可能先于任何 ViewModel 启动，自己把凭据读进来
+            RetrofitClient.ensureCredentialsLoaded(context)
+
+            val dao = AppDatabase.getDatabase(context).comicDao()
+            val repository = MetadataRepository(context)
+
+            try {
+                val query = buildQuery(comic)
+                val candidates = repository.searchComic(query, ScrapeStrategy.SMART_FALLBACK)
+
+                val match = MetadataMatcher.pickBest(comic, candidates)
+                    ?: return@withContext AutoScrapeResult.NoConfidentMatch
+                val bestVolume = match.info
+
+                var issueTitle = comic.issueTitle
+                var issueNumber = comic.issueNumber
+                var volumeNumber = comic.volumeNumber
+                var coverPath = comic.coverCachePath
+
+                // Layer 2：搜索结果直接命中某期时，用期级信息替换系列级信息
+                if (bestVolume.format == ComicFormat.ISSUE && bestVolume.issueNumber != null) {
+                    issueNumber = bestVolume.issueNumber
+                    issueTitle = bestVolume.issueTitle
+                }
+
+                // ComicVine 的 volume 搜索结果缺封面/期名，需要再查一次 precision issue
+                if (
+                    bestVolume.source == ScrapeSource.COMIC_VINE &&
+                    bestVolume.remoteId != null &&
+                    issueNumber != null
+                ) {
+                    val issueInfo = runCatching {
+                        repository.searchIssue(bestVolume.remoteId, issueNumber!!)
+                    }.getOrNull()
+                    if (issueInfo != null) {
+                        issueInfo.coverUrl?.let { url ->
+                            downloadCover(context, url)?.let { coverPath = it }
+                        }
+                        issueTitle = issueInfo.issueTitle ?: issueTitle
+                        issueNumber = issueInfo.issueNumber ?: issueNumber
+                    }
+                }
+
+                if (coverPath.isNullOrBlank() || !File(coverPath!!).exists()) {
+                    bestVolume.coverUrl?.let { url ->
+                        downloadCover(context, url)?.let { coverPath = it }
+                    }
+                }
+
+                // 期名与系列名相同就清空，交给 UI 拼装出 "#5"
+                if (issueTitle != null && issueTitle.trim().equals(bestVolume.title, ignoreCase = true)) {
+                    issueTitle = null
+                }
+
+                // 卷号与期号是不同概念，分别写回各自字段
+                if (
+                    volumeNumber == null &&
+                    bestVolume.format in COLLECTED_FORMATS &&
+                    bestVolume.volumeNumber != null
+                ) {
+                    volumeNumber = bestVolume.volumeNumber
+                }
+
+                val oldSeriesName = comic.seriesName.takeIf { it.isNotBlank() }
+                val newSeriesName = bestVolume.title.takeIf { it.isNotBlank() }
+
+                val updated = comic.copy(
+                    coverCachePath = coverPath,
+                    seriesName = newSeriesName ?: comic.seriesName,
+                    issueTitle = issueTitle,
+                    issueNumber = issueNumber,
+                    volumeNumber = volumeNumber,
+                    remoteSeriesId = bestVolume.remoteId ?: comic.remoteSeriesId,
+                    region = bestVolume.region,
+                    format = bestVolume.format.takeIf { it != ComicFormat.UNKNOWN } ?: comic.format,
+                    authors = bestVolume.authors.joinToString(", ").takeIf { it.isNotEmpty() } ?: comic.authors,
+                    summary = bestVolume.summary ?: comic.summary,
+                    genres = bestVolume.genres.joinToString(", ").takeIf { it.isNotEmpty() } ?: comic.genres,
+                    publisher = bestVolume.publisher ?: comic.publisher,
+                    rating = bestVolume.rating ?: comic.rating,
+                    year = bestVolume.year ?: comic.year
+                )
+                dao.update(updated)
+
+                if (newSeriesName != null) {
+                    propagateSeriesMetadata(
+                        dao = dao,
+                        oldSeriesName = oldSeriesName,
+                        updated = updated
+                    )
+                }
+
+                AutoScrapeResult.Applied(updated.seriesName)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                AutoScrapeResult.Failed(e.toScrapeUiText())
             }
         }
 
-        try {
-            // [Layer 1] 抓取系列/分期 (Volume/Issue) 信息
-            // 我们不再在搜索词里强加括号年份，以免 API 过滤掉正传系列，改用后置评分
-            val finalResults = repository.searchComic(precisionQuery, ScrapeStrategy.SMART_FALLBACK)
+    /**
+     * 系列级传播。
+     *
+     * 同系列其他条目通常还挂着文件名解析出的旧系列名，所以先把旧名整体改写成新名，
+     * 再给同系列其他条目补上空字段。
+     */
+    private suspend fun propagateSeriesMetadata(
+        dao: xyz.sakulik.comic.model.db.ComicDao,
+        oldSeriesName: String?,
+        updated: ComicEntity
+    ) {
+        if (oldSeriesName != null && oldSeriesName != updated.seriesName) {
+            dao.renameSeries(oldSeriesName, updated.seriesName)
+        }
+        // COALESCE 语义：只补空，不覆盖用户手改过的值
+        dao.updateSeriesMetadata(
+            seriesName = updated.seriesName,
+            excludeId = updated.id,
+            authors = updated.authors,
+            summary = updated.summary,
+            genres = updated.genres,
+            publisher = updated.publisher,
+            year = updated.year,
+            remoteId = updated.remoteSeriesId
+        )
+    }
 
-            // [核心重控] 加权评分匹配算法 (Weighted Scoring Algorithm)
-            val bestVolume = finalResults.maxByOrNull { result ->
-                var score = 0
-                val titleLower = result.title.lowercase()
-                val summaryLower = result.summary?.lowercase() ?: ""
-                
-                //\ 1 标题基础分 (完全匹配或高度包含)
-                if (result.title.equals(comic.seriesName, ignoreCase = true)) {
-                    score += 100
-                } else if (titleLower.contains(comic.seriesName.lowercase())) {
-                    score += 50
-                }
-                
-                //\ 2 年份硬匹配 (2011 对上 2011) - +80 分
-                if (comic.year != null && result.year != null && result.year.contains(comic.year)) {
-                    score += 80
-                }
-                
-                //\ 3 [关键] 格式对齐加权
-                if (comic.format == ComicFormat.TPB || comic.format == ComicFormat.HC || comic.format == ComicFormat.OMNIBUS) {
-                    // 如果文件是合订本，寻找标题带 Vol/TPB/HC 的结果
-                    if (titleLower.contains("tpb") || titleLower.contains("trade paperback") || titleLower.contains("vol") || titleLower.contains("hc") || titleLower.contains("hardcover")) {
-                        score += 100
-                    }
-                } else if (comic.format == ComicFormat.ISSUE) {
-                    // 如果文件是单期，对描述中含有“合订本”特征的结果进行强力降权
-                    if (summaryLower.contains("collecting") || summaryLower.contains("collects") || summaryLower.contains("trade paperback") || summaryLower.contains("hardcover")) {
-                        score -= 100
-                    }
-                }
-                
-                //\ 4 特殊特征词匹配 (如 New 52 / N52)
-                val isN52File = comic.title.contains("N52", ignoreCase = true) || comic.title.contains("New 52", ignoreCase = true)
-                val isN52Result = titleLower.contains("new 52") || summaryLower.contains("new 52")
-                if (isN52File && isN52Result) score += 50
-                
-                score
-            } ?: return@withContext
-
-            var currentIssueTitle = comic.issueTitle
-            var currentIssueNumber = comic.issueNumber ?: comic.volumeNumber // [TPB 关键映射] 将卷号作为期号用于抓取
-            var finalCoverPath = comic.coverCachePath
-
-            // [Layer 2] 分层抓取逻辑
-            if (bestVolume.format == ComicFormat.ISSUE && bestVolume.issueNumber != null) {
-                // 如果搜索直接命中了期号结果
-                currentIssueNumber = bestVolume.issueNumber
-                currentIssueTitle = bestVolume.issueTitle
-            }
-
-            if (bestVolume.source == ScrapeSource.COMIC_VINE && bestVolume.remoteId != null && (currentIssueNumber != null)) {
-                val issueInfo = repository.searchIssue(bestVolume.remoteId, currentIssueNumber!!)
-                if (issueInfo != null) {
-                    issueInfo.coverUrl?.let { url ->
-                        val path = downloadCover(context, url)
-                        if (path != null) finalCoverPath = path
-                    }
-                    currentIssueTitle = issueInfo.issueTitle
-                    currentIssueNumber = issueInfo.issueNumber ?: currentIssueNumber
-                }
-            } else if (finalCoverPath == null || !File(finalCoverPath).exists()) {
-                bestVolume.coverUrl?.let { url ->
-                    val path = downloadCover(context, url)
-                    if (path != null) finalCoverPath = path
-                }
-            }
-
-            // [智能去重] 如果分期名就是系列名本身，强制清空，交给 UI 逻辑去拼装漂亮的 "#5"
-            if (currentIssueTitle != null && currentIssueTitle.trim().equals(bestVolume.title, ignoreCase = true)) {
-                currentIssueTitle = null
-            }
-
-            // [Step 3] 更新当前书籍
-            val updated = comic.copy(
-                coverCachePath = finalCoverPath,
-                seriesName = bestVolume.title,
-                issueTitle = currentIssueTitle,
-                issueNumber = currentIssueNumber, // [期号回填固化]
-                remoteSeriesId = bestVolume.remoteId,
-                region = bestVolume.region,
-                format = if (bestVolume.format != ComicFormat.UNKNOWN) bestVolume.format else comic.format,
-                authors = bestVolume.authors.joinToString(", ").takeIf { it.isNotEmpty() } ?: comic.authors,
-                summary = bestVolume.summary ?: comic.summary,
-                genres = bestVolume.genres.joinToString(", ").takeIf { it.isNotEmpty() } ?: comic.genres,
-                publisher = bestVolume.publisher ?: comic.publisher,
-                rating = bestVolume.rating ?: comic.rating,
-                year = bestVolume.year ?: comic.year
-            )
-            dao.update(updated)
-
-            // [Step 4] 元数据传播 (Propagation)
-            // 将系列级信息同步给库中同一系列名的所有漫画（避免重复抓取 Volume）
-            dao.updateSeriesMetadata(
-                seriesName = bestVolume.title,
-                authors = updated.authors,
-                summary = updated.summary,
-                genres = updated.genres,
-                publisher = updated.publisher,
-                region = updated.region,
-                remoteId = bestVolume.remoteId,
-                year = updated.year
-            )
-        } catch (e: Exception) {
-            e.printStackTrace()
+    private fun buildQuery(comic: ComicEntity): String {
+        val series = comic.seriesName.ifBlank { FilenameCleaner.clean(comic.title) }
+        return when {
+            comic.format == ComicFormat.TPB && comic.volumeNumber != null ->
+                "$series Vol. ${comic.volumeNumber.formatNumber()}"
+            comic.issueNumber != null -> "$series ${comic.issueNumber.formatNumber()}"
+            else -> series
         }
     }
 
-    private suspend fun downloadCover(context: Context, url: String): String? {
+    private fun Float.formatNumber(): String = if (this % 1f == 0f) toInt().toString() else toString()
+
+    private fun Throwable.toScrapeUiText(): UiText =
+        if (this is ScrapeException) uiText
+        else UiText.Res(
+            R.string.scrape_request_failed,
+            listOf(message ?: this::class.simpleName.orEmpty())
+        )
+
+    /**
+     * 下载并校验封面。手动刮削路径也复用这里，避免两边各写一套限制。
+     */
+    suspend fun downloadCover(context: Context, url: String): String? = withContext(Dispatchers.IO) {
         var pendingFile: File? = null
-        return try {
+        try {
             val request = Request.Builder()
                 .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                        "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                )
                 .build()
             client.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    val responseBody = response.body ?: return null
-                    val contentLength = responseBody.contentLength()
-                    if (contentLength > ArchiveResourceLimits.MAX_COVER_SOURCE_BYTES) return null
-                    responseBody.byteStream().use { stream ->
-                        // [核心改进] 内存直通解码：不通过 ByteArray 缓冲，直接从网络流解码位图
-                        // 注意：如果需要存盘，必须先存盘再解码，或者通过 BufferedInputStream 标记位重读
-                        // 这里我们采用先存盘再解码的策略，因为物理存盘是必要的
-                        val file = File(context.filesDir, "covers/${UUID.randomUUID()}.webp")
-                        pendingFile = file
-                        file.parentFile?.mkdirs()
-                        
-                        FileOutputStream(file).use { out ->
-                            ArchiveResourceLimits.copyWithLimit(
-                                stream,
-                                out,
-                                ArchiveResourceLimits.MAX_COVER_SOURCE_BYTES
-                            )
-                        }
-                        
-                        if (file.exists()) {
-                            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                            BitmapFactory.decodeFile(file.absolutePath, options)
-                            val pixelCount = options.outWidth.toLong() * options.outHeight.toLong()
-                            if (
-                                options.outWidth in 1..ArchiveResourceLimits.MAX_IMAGE_DIMENSION &&
-                                options.outHeight in 1..ArchiveResourceLimits.MAX_IMAGE_DIMENSION &&
-                                pixelCount in 1..ArchiveResourceLimits.MAX_DECODED_COVER_PIXELS
-                            ) {
-                                pendingFile = null
-                                return file.absolutePath
-                            }
-                        }
+                if (!response.isSuccessful) return@withContext null
+                val body = response.body ?: return@withContext null
+                if (body.contentLength() > ArchiveResourceLimits.MAX_COVER_SOURCE_BYTES) return@withContext null
+
+                val directory = File(context.filesDir, "covers").apply { mkdirs() }
+                val file = File(directory, "${UUID.randomUUID()}.webp")
+                pendingFile = file
+                body.byteStream().use { stream ->
+                    FileOutputStream(file).use { out ->
+                        ArchiveResourceLimits.copyWithLimit(
+                            stream,
+                            out,
+                            ArchiveResourceLimits.MAX_COVER_SOURCE_BYTES
+                        )
                     }
                 }
+
+                if (!isDecodableCover(file)) return@withContext null
+                pendingFile = null
+                file.absolutePath
             }
-            null
         } catch (e: Exception) {
-            e.printStackTrace()
             null
         } finally {
             pendingFile?.delete()
         }
     }
+
+    private fun isDecodableCover(file: File): Boolean {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, options)
+        if (options.outWidth !in 1..ArchiveResourceLimits.MAX_IMAGE_DIMENSION) return false
+        if (options.outHeight !in 1..ArchiveResourceLimits.MAX_IMAGE_DIMENSION) return false
+        val pixels = options.outWidth.toLong() * options.outHeight.toLong()
+        return pixels in 1..ArchiveResourceLimits.MAX_DECODED_COVER_PIXELS
+    }
+
+    private val COLLECTED_FORMATS = setOf(
+        ComicFormat.TPB,
+        ComicFormat.HC,
+        ComicFormat.OMNIBUS,
+        ComicFormat.TANKOBON
+    )
 }

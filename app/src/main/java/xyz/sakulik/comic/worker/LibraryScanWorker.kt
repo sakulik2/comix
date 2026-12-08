@@ -17,8 +17,13 @@ import kotlinx.coroutines.withContext
 import xyz.sakulik.comic.model.db.AppDatabase
 import xyz.sakulik.comic.model.db.ComicDao
 import xyz.sakulik.comic.model.db.ComicEntity
+import xyz.sakulik.comic.model.db.ComicSource
+import xyz.sakulik.comic.model.metadata.AutoScrapeResult
+import xyz.sakulik.comic.model.metadata.LocalComicInfoParser
+import xyz.sakulik.comic.model.metadata.MetadataScraper
 import xyz.sakulik.comic.model.scanner.ComicNameParser
 import xyz.sakulik.comic.model.scanner.CoverExtractor
+import xyz.sakulik.comic.model.scanner.ParsedComicName
 import xyz.sakulik.comic.model.preferences.SettingsDataStore
 import kotlinx.coroutines.flow.first
 import xyz.sakulik.comic.R
@@ -107,73 +112,30 @@ class LibraryScanWorker(
                             val newCoverPath = if (extractSuccess && coverFile.exists()) coverFile.absolutePath else null
 
                             if (existing == null) {
-                                var series = parsed.seriesName
-                                var region = parsed.region
-                                var format = parsed.format
-                                var issueNum = parsed.issueNumber
-                                var volNum = parsed.volumeNumber
-                                var year = parsed.year
-                                
-                                var authors: String? = null
-                                var summary: String? = null
-                                var genres: String? = null
-                                var publisher: String? = null
-                                var rating: Float? = null
-
-                                if (extension == "cbz" || extension == "zip") {
-                                    try {
-                                        xyz.sakulik.comic.model.metadata.LocalComicInfoParser.parseFromZip(applicationContext, file.uri)?.let { local ->
-                                            series = local.series ?: series
-                                            authors = local.getAllAuthors() ?: authors
-                                            summary = local.summary ?: summary
-                                            genres = local.genre ?: genres
-                                            publisher = local.publisher ?: publisher
-                                            rating = local.rating ?: rating
-                                            volNum = local.volume?.toFloat() ?: volNum
-                                            issueNum = local.number?.toFloatOrNull() ?: issueNum
-                                            year = local.year?.toString() ?: year
-                                        }
-                                    } catch (e: Exception) {
-                                        Log.e("LibraryScanWorker", "Failed to parse local ComicInfo.xml: ${e.message}")
-                                    }
-                                }
-
-                                val finalVolNum = volNum
-                                val finalIssueNum = issueNum
-
-                                val betterTitle = buildString {
-                                    append(series)
-                                    if (finalVolNum != null) append(" Vol.${if (finalVolNum % 1f == 0f) finalVolNum.toInt() else finalVolNum}")
-                                    if (finalIssueNum != null) append(" #${if (finalIssueNum % 1f == 0f) finalIssueNum.toInt() else finalIssueNum}")
-                                }.trim().ifEmpty { originalName.substringBeforeLast('.') }
-
-                                val entity = ComicEntity(
-                                    title = betterTitle,
-                                    uri = fileUriStr,
+                                val entity = buildEntity(
+                                    fileUriStr = fileUriStr,
+                                    originalName = originalName,
                                     extension = extension,
-                                    coverCachePath = newCoverPath,
-                                    seriesName = series,
-                                    region = region,
-                                    format = format,
-                                    issueNumber = finalIssueNum,
-                                    volumeNumber = finalVolNum,
-                                    year = year,
-                                    authors = authors,
-                                    summary = summary,
-                                    genres = genres,
-                                    publisher = publisher,
-                                    rating = rating,
-                                    addedTime = System.currentTimeMillis(),
-                                    source = xyz.sakulik.comic.model.db.ComicSource.LOCAL,
-                                    location = fileUriStr
+                                    coverPath = newCoverPath,
+                                    parsed = parsed
                                 )
                                 val insertedId = comicDao.insert(entity)
-                                
+
                                 // 入库后触发元数据嗅探（仅在用户开启“元数据匹配”时执行）
                                 if (insertedId != -1L) {
                                     val metadataEnabled = SettingsDataStore.getMetadataEnabledFlow(applicationContext).first()
                                     if (metadataEnabled) {
-                                        xyz.sakulik.comic.model.metadata.MetadataScraper.autoScrape(applicationContext, entity.copy(id = insertedId))
+                                        val result = MetadataScraper.autoScrape(
+                                            applicationContext,
+                                            entity.copy(id = insertedId)
+                                        )
+                                        // 后台没有 UI 承接失败，至少留下可诊断的日志
+                                        if (result !is AutoScrapeResult.Applied) {
+                                            Log.i(
+                                                "LibraryScanWorker",
+                                                "Auto scrape for ${file.name} -> $result"
+                                            )
+                                        }
                                     }
                                 }
                             } else {
@@ -224,8 +186,62 @@ class LibraryScanWorker(
         return@withContext Result.success()
     }
 
-    private fun traverseTree(doc: DocumentFile): List<DocumentFile> {
-        val result = mutableListOf<DocumentFile>()
+    /**
+     * 合并文件名解析结果与 ComicInfo.xml。
+     *
+     * 顺序约定：XML 是权威来源，文件名解析只补 XML 缺失的字段。
+     * 唯一的例外是 Year：ComicInfo 的 Year 是出版年份，比文件名里的猜测更可靠，优先级更高。
+     */
+    private suspend fun buildEntity(
+        fileUriStr: String,
+        originalName: String,
+        extension: String,
+        coverPath: String?,
+        parsed: ParsedComicName
+    ): ComicEntity {
+        val local = if (extension == "cbz" || extension == "zip" || extension == "cbr") {
+            runCatching { LocalComicInfoParser.parse(applicationContext, Uri.parse(fileUriStr)) }
+                .onFailure { Log.e("LibraryScanWorker", "Failed to parse ComicInfo.xml: ${it.message}") }
+                .getOrNull()
+        } else {
+            null
+        }
+
+        val series = local?.series?.takeIf { it.isNotBlank() } ?: parsed.seriesName
+        val issueNum = local?.number?.toFloatOrNull() ?: parsed.issueNumber
+        val volNum = local?.volume?.toFloat() ?: parsed.volumeNumber
+        val year = local?.year?.toString() ?: parsed.year
+
+        val title = buildString {
+            append(series)
+            if (volNum != null) append(" Vol.$volNum")
+            if (issueNum != null) append(" #$issueNum")
+        }.trim().ifEmpty { originalName.substringBeforeLast('.') }
+
+        return ComicEntity(
+            title = title,
+            uri = fileUriStr,
+            extension = extension,
+            coverCachePath = coverPath,
+            seriesName = series,
+            region = parsed.region,
+            format = parsed.format,
+            issueNumber = issueNum,
+            volumeNumber = volNum,
+            year = year,
+            authors = local?.getAllAuthors(),
+            summary = local?.summary,
+            genres = local?.genre,
+            publisher = local?.publisher,
+            rating = local?.rating,
+            totalPages = local?.pages?.pageList?.size ?: 0,
+            addedTime = System.currentTimeMillis(),
+            source = ComicSource.LOCAL,
+            location = fileUriStr
+        )
+    }
+
+    private fun traverseTree(doc: DocumentFile): List<DocumentFile> {        val result = mutableListOf<DocumentFile>()
         doc.listFiles()?.forEach { child ->
             if (child.isDirectory) {
                 result.addAll(traverseTree(child))

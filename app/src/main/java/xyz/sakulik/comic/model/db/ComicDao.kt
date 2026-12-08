@@ -46,8 +46,38 @@ interface ComicDao {
     @Query("UPDATE comic_books SET currentPage = :page, totalPages = :total, lastReadTime = :time WHERE id = :id")
     suspend fun updateProgress(id: Long, page: Int, total: Int, time: Long): Int
 
-    @Query("UPDATE comic_books SET authors = :authors, summary = :summary, genres = :genres, publisher = :publisher, region = :region, remoteSeriesId = :remoteId, year = :year WHERE seriesName = :seriesName")
-    suspend fun updateSeriesMetadata(seriesName: String, authors: String?, summary: String?, genres: String?, publisher: String?, region: ComicRegion, remoteId: String?, year: String?): Int
+    /**
+     * 把系列级字段同步给同一系列的其他条目。
+     *
+     * 排除 :excludeId：调用方刚单独写过的那一本已经带着最精确的值（含 issueTitle / 封面），
+     * 不要再用系列级的粗粒度值覆盖一遍。
+     */
+    @Query(
+        """
+        UPDATE comic_books SET
+            authors = COALESCE(:authors, authors),
+            summary = COALESCE(:summary, summary),
+            genres = COALESCE(:genres, genres),
+            publisher = COALESCE(:publisher, publisher),
+            year = COALESCE(:year, year),
+            remoteSeriesId = COALESCE(:remoteId, remoteSeriesId)
+        WHERE seriesName = :seriesName AND id != :excludeId
+        """
+    )
+    suspend fun updateSeriesMetadata(
+        seriesName: String,
+        excludeId: Long,
+        authors: String?,
+        summary: String?,
+        genres: String?,
+        publisher: String?,
+        year: String?,
+        remoteId: String?
+    ): Int
+
+    /** 把系列名从一个旧值整体迁移到新值；刮削命中的系列名常常与文件名解析结果不同 */
+    @Query("UPDATE comic_books SET seriesName = :newName WHERE seriesName = :oldName")
+    suspend fun renameSeries(oldName: String, newName: String): Int
 
     @Query("SELECT * FROM comic_books WHERE seriesName = :seriesName")
     suspend fun getComicsBySeriesName(seriesName: String): List<ComicEntity>

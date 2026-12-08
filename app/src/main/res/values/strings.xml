@@ -185,6 +185,9 @@
     <string name="scrape_no_issues_found">No matching issues in this series</string>
     <string name="scrape_source_comic_vine">ComicVine database</string>
     <string name="scrape_source_bangumi">Bangumi</string>
+    <string name="scrape_no_match">No confident match found for this comic. Try the manual scrape screen.</string>
+    <string name="scrape_not_configured">Add a ComicVine API key in Settings, or pick a source that doesn\'t need one.</string>
+    <string name="scrape_request_failed">Metadata request failed: %1$s</string>
     <string name="cd_search">Search</string>
 
     <!-- ===== 错误详情（非 UI 层抛出） ===== -->
