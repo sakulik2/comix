@@ -11,7 +11,6 @@ import xyz.sakulik.comic.model.network.RetrofitClient
 import xyz.sakulik.comic.model.network.bangumi.BangumiService
 import xyz.sakulik.comic.model.network.comicvine.ComicVineService
 import xyz.sakulik.comic.utils.UiText
-
 /**
  * 元数据仓库类；负责协调不同来源（如 ComicVine, Bangumi）的元数据刮削。
  *
@@ -109,11 +108,39 @@ class MetadataRepository(private val context: android.content.Context) {
                 "ComicVine API key is not configured"
             )
         }
-        val response = comicVineService.searchMetadata(query = keyword)
-        if (!response.error.isNullOrBlank() && response.error != "OK") {
+
+        // volume 与 issue 的字段集不同，分开请求；单期命中时能直接拿到期名与期号
+        val volumeResults = searchComicVineResource(
+            keyword,
+            resources = "volume",
+            fieldList = ComicVineService.VOLUME_FIELD_LIST
+        )
+        val issueResults = runCatching {
+            searchComicVineResource(
+                keyword,
+                resources = "issue",
+                fieldList = ComicVineService.ISSUE_FIELD_LIST
+            )
+        }.getOrDefault(emptyList())
+
+        return volumeResults + issueResults
+    }
+
+    private suspend fun searchComicVineResource(
+        keyword: String,
+        resources: String,
+        fieldList: String
+    ): List<ScrapedComicInfo> {
+        val response = comicVineService.searchMetadata(
+            query = keyword,
+            resources = resources,
+            fieldList = fieldList
+        )
+        val error = response.error
+        if (!error.isNullOrBlank() && error != "OK") {
             throw ScrapeException(
-                UiText.Raw(response.error),
-                "ComicVine returned error: ${response.error}"
+                UiText.Raw(error),
+                "ComicVine returned error: $error"
             )
         }
         return response.results.orEmpty().map { it.toDomainModel() }
@@ -123,6 +150,32 @@ class MetadataRepository(private val context: android.content.Context) {
         val response = bangumiService.searchSubjects(keywords = keyword)
         return response.list.orEmpty().map { it.toDomainModel() }
     }
+
+    /**
+     * Bangumi 搜索结果不含作者、出版社与评分，需要按 id 再查一次详情。
+     *
+     * 只在真正被选中的条目上调用，避免为每条候选多发一次请求。
+     * 详情请求失败时返回原条目，搜索结果本身仍然可用。
+     */
+    suspend fun enrichBangumiDetail(info: ScrapedComicInfo): ScrapedComicInfo =
+        withContext(Dispatchers.IO) {
+            val id = info.remoteId ?: return@withContext info
+            try {
+                val detail = bangumiService.getSubject(id).toDomainModel()
+                info.copy(
+                    authors = detail.authors.ifEmpty { info.authors },
+                    summary = detail.summary ?: info.summary,
+                    genres = detail.genres.ifEmpty { info.genres },
+                    publisher = detail.publisher ?: info.publisher,
+                    rating = detail.rating ?: info.rating,
+                    year = detail.year ?: info.year
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                info
+            }
+        }
 
     private fun formatNumber(value: Float): String =
         if (value % 1f == 0f) value.toInt().toString() else value.toString()

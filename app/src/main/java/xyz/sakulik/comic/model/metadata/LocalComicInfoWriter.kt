@@ -43,7 +43,7 @@ object LocalComicInfoWriter {
             writeTag(serializer, "Genre", comic.genres)
             writeTag(serializer, "Summary", comic.summary)
             writeTag(serializer, "Year", comic.year)
-            writeTag(serializer, "CommunityRating", comic.rating?.toString())
+            writeTag(serializer, "CommunityRating", RatingScale.toFivePoint(comic.rating))
             writeTag(serializer, "Manga", if (comic.region == ComicRegion.MANGA) "Yes" else "No")
             writeTag(serializer, "PageCount", comic.totalPages.takeIf { it > 0 }?.toString())
 

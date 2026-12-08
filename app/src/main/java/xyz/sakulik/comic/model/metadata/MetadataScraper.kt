@@ -53,7 +53,13 @@ object MetadataScraper {
 
                 val match = MetadataMatcher.pickBest(comic, candidates)
                     ?: return@withContext AutoScrapeResult.NoConfidentMatch
-                val bestVolume = match.info
+
+                // Bangumi 搜索只返回简介，作者/评分/出版社要按 id 查详情
+                val bestVolume = if (match.info.source == ScrapeSource.BANGUMI) {
+                    repository.enrichBangumiDetail(match.info)
+                } else {
+                    match.info
+                }
 
                 var issueTitle = comic.issueTitle
                 var issueNumber = comic.issueNumber

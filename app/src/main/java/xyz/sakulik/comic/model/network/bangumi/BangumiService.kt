@@ -9,7 +9,7 @@ import retrofit2.http.Query
  * 无需特殊身份认证（只要 HeaderInterceptor 中自带合法的 User-Agent 即可避免 403）
  */
 interface BangumiService {
-    
+
     @GET("search/subject/{keywords}")
     suspend fun searchSubjects(
         @Path("keywords") keywords: String,
@@ -17,4 +17,11 @@ interface BangumiService {
         @Query("responseGroup") responseGroup: String = "small",
         @Query("max_results") maxResults: Int = 10
     ): BangumiSearchResponse
+
+    /**
+     * 详情接口返回 tags / infobox / rating。
+     * 搜索结果只有简介和封面，作者、出版社、评分都在这里。
+     */
+    @GET("v0/subjects/{id}")
+    suspend fun getSubject(@Path("id") id: String): BangumiSubject
 }

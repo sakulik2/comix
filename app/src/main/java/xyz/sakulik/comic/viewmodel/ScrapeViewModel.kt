@@ -16,6 +16,7 @@ import xyz.sakulik.comic.model.metadata.FilenameCleaner
 import xyz.sakulik.comic.model.metadata.MetadataRepository
 import xyz.sakulik.comic.model.metadata.MetadataScraper
 import xyz.sakulik.comic.model.metadata.ScrapeException
+import xyz.sakulik.comic.model.metadata.ScrapeSource
 import xyz.sakulik.comic.model.metadata.ScrapeStrategy
 import xyz.sakulik.comic.model.metadata.ScrapedComicInfo
 import xyz.sakulik.comic.utils.UiText
@@ -150,16 +151,23 @@ class ScrapeViewModel(
         val currentVol = _selectedVolume.value
 
         viewModelScope.launch(Dispatchers.IO) {
+            // Bangumi 的结果只有简介，作者/评分要按 id 补全
+            val enriched = if (info.source == ScrapeSource.BANGUMI) {
+                repository.enrichBangumiDetail(info)
+            } else {
+                info
+            }
+
             // 与自动刮削共用同一套封面下载与资源限制，避免手动路径 OOM
-            val finalCoverPath = info.coverUrl?.let { url ->
+            val finalCoverPath = enriched.coverUrl?.let { url ->
                 MetadataScraper.downloadCover(getApplication(), url)
             } ?: comic.coverCachePath
 
             // 合并逻辑：如果已经有了系列 (Volume)，则使用其标题
-            val seriesName = currentVol?.title ?: info.title
-            val issueTitle = if (currentVol != null) info.issueTitle else null
-            val issueNumber = info.issueNumber ?: comic.issueNumber
-            val volumeNumber = info.volumeNumber ?: comic.volumeNumber
+            val seriesName = currentVol?.title ?: enriched.title
+            val issueTitle = if (currentVol != null) enriched.issueTitle else null
+            val issueNumber = enriched.issueNumber ?: comic.issueNumber
+            val volumeNumber = enriched.volumeNumber ?: comic.volumeNumber
 
             val updatedComic = comic.copy(
                 seriesName = seriesName,
@@ -167,19 +175,19 @@ class ScrapeViewModel(
                 issueNumber = issueNumber,
                 volumeNumber = volumeNumber,
                 coverCachePath = finalCoverPath,
-                remoteSeriesId = currentVol?.remoteId ?: info.remoteId,
-                region = info.region,
-                format = if (info.format != ComicFormat.UNKNOWN) info.format else comic.format,
-                authors = info.authors.joinToString(", ").takeIf { it.isNotEmpty() }
+                remoteSeriesId = currentVol?.remoteId ?: enriched.remoteId,
+                region = enriched.region,
+                format = if (enriched.format != ComicFormat.UNKNOWN) enriched.format else comic.format,
+                authors = enriched.authors.joinToString(", ").takeIf { it.isNotEmpty() }
                     ?: currentVol?.authors?.joinToString(", ")
                     ?: comic.authors,
-                summary = info.summary ?: currentVol?.summary ?: comic.summary,
-                genres = info.genres.joinToString(", ").takeIf { it.isNotEmpty() }
+                summary = enriched.summary ?: currentVol?.summary ?: comic.summary,
+                genres = enriched.genres.joinToString(", ").takeIf { it.isNotEmpty() }
                     ?: currentVol?.genres?.joinToString(", ")
                     ?: comic.genres,
-                publisher = info.publisher ?: currentVol?.publisher ?: comic.publisher,
-                rating = info.rating ?: comic.rating,
-                year = info.year ?: currentVol?.year ?: comic.year
+                publisher = enriched.publisher ?: currentVol?.publisher ?: comic.publisher,
+                rating = enriched.rating ?: comic.rating,
+                year = enriched.year ?: currentVol?.year ?: comic.year
             )
             dao.update(updatedComic)
             targetComic = updatedComic

@@ -2,6 +2,7 @@ package xyz.sakulik.comic.model.network.comicvine
 
 import com.google.gson.annotations.SerializedName
 import xyz.sakulik.comic.model.metadata.FormatInference
+import xyz.sakulik.comic.model.metadata.RatingScale
 import xyz.sakulik.comic.model.metadata.ScrapeSource
 import xyz.sakulik.comic.model.metadata.ScrapedComicInfo
 
@@ -27,18 +28,21 @@ data class ComicVineSearchResultItem(
     @SerializedName("start_year") val startYear: String?,
     // Issue specific
     @SerializedName("issue_number") val issueNumber: String?,
-    val volume: ComicVineVolumeShort?
+    val volume: ComicVineVolumeShort?,
+    @SerializedName("person_credits") val personCredits: List<ComicVineCredit>? = null,
+    val concepts: List<ComicVineConcept>? = null,
+    @SerializedName("community_rating") val communityRating: Double? = null
 ) {
     fun toDomainModel(): ScrapedComicInfo {
         val titleStr = if (resourceType == "issue") volume?.name.orEmpty() else name.orEmpty()
         return ScrapedComicInfo(
             title = titleStr,
             coverUrl = image?.originalUrl ?: image?.superUrl,
-            authors = emptyList(),
+            authors = personCredits.orEmpty().toAuthorNames(),
             summary = deck ?: description?.stripHtml(),
-            genres = emptyList(),
+            genres = concepts.orEmpty().toGenreLabels(),
             publisher = publisher?.name,
-            rating = null,
+            rating = RatingScale.fromFivePoint(communityRating),
             source = ScrapeSource.COMIC_VINE,
             region = ComicRegion.COMIC,
             format = FormatInference.infer(titleStr),
@@ -63,7 +67,10 @@ data class ComicVineVolume(
     val image: ComicVineImage?,
     val publisher: ComicVinePublisher?,
     @SerializedName("start_year") val startYear: String?,
-    @SerializedName("count_of_issues") val countOfIssues: Int?
+    @SerializedName("count_of_issues") val countOfIssues: Int?,
+    @SerializedName("person_credits") val personCredits: List<ComicVineCredit>? = null,
+    val concepts: List<ComicVineConcept>? = null,
+    @SerializedName("community_rating") val communityRating: Double? = null
 ) {
     /**
      * 将第三方脏数据防腐转换为统一领域模型
@@ -73,11 +80,11 @@ data class ComicVineVolume(
         return ScrapedComicInfo(
             title = titleStr,
             coverUrl = image?.originalUrl ?: image?.superUrl,
-            authors = emptyList(), // ComicVine 的 Search API 不包含下属的 Person 角色解析
+            authors = personCredits.orEmpty().toAuthorNames(),
             summary = deck ?: description?.stripHtml(), // 剥去 HTML 标签
-            genres = emptyList(),
+            genres = concepts.orEmpty().toGenreLabels(),
             publisher = publisher?.name,
-            rating = null,
+            rating = RatingScale.fromFivePoint(communityRating),
             source = ScrapeSource.COMIC_VINE,
             region = ComicRegion.COMIC,
             format = FormatInference.infer(titleStr),
@@ -94,17 +101,20 @@ data class ComicVineIssue(
     val deck: String?,
     val description: String?,
     val image: ComicVineImage?,
-    @SerializedName("volume") val volume: ComicVineVolumeShort?
+    @SerializedName("volume") val volume: ComicVineVolumeShort?,
+    @SerializedName("person_credits") val personCredits: List<ComicVineCredit>? = null,
+    val concepts: List<ComicVineConcept>? = null,
+    @SerializedName("community_rating") val communityRating: Double? = null
 ) {
     fun toDomainModel(): ScrapedComicInfo {
         return ScrapedComicInfo(
             title = volume?.name.orEmpty(),
             coverUrl = image?.originalUrl ?: image?.superUrl,
-            authors = emptyList(),
+            authors = personCredits.orEmpty().toAuthorNames(),
             summary = deck ?: description?.stripHtml(),
-            genres = emptyList(),
+            genres = concepts.orEmpty().toGenreLabels(),
             publisher = null, // Issue 详情中通常不直接带出版社，需要从 Volume 获取
-            rating = null,
+            rating = RatingScale.fromFivePoint(communityRating),
             source = ScrapeSource.COMIC_VINE,
             region = ComicRegion.COMIC,
             format = ComicFormat.ISSUE,
@@ -129,6 +139,45 @@ data class ComicVineImage(
 data class ComicVinePublisher(
     val name: String?
 )
+
+/**
+ * person_credits 里同一个人可能以多个 role 出现（"writer, penciller"）。
+ * 解析角色后按责任分工保留作者，纯上色/编辑不进作者列表。
+ */
+data class ComicVineCredit(
+    val name: String?,
+    val role: String?
+)
+
+/**
+ * concepts 是 ComicVine 的题材标签（"Superhero", "Magic" 等）。
+ */
+data class ComicVineConcept(
+    val name: String?
+)
+
+/** 取所有出现在作者位的人名，按首次出现顺序去重 */
+internal fun List<ComicVineCredit>.toAuthorNames(): List<String> =
+    asSequence()
+        .filter { credit -> credit.role.isAuthorRole() }
+        .mapNotNull { it.name?.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .toList()
+
+private fun String?.isAuthorRole(): Boolean {
+    val value = this?.lowercase() ?: return true // 没给 role 时不擅自丢人
+    return AUTHOR_ROLES.any { it in value }
+}
+
+private val AUTHOR_ROLES = listOf("writer", "penciller", "artist", "inker", "cover")
+
+internal fun List<ComicVineConcept>.toGenreLabels(): List<String> =
+    asSequence()
+        .mapNotNull { it.name?.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .toList()
 
 /**
  * ComicVine 的 description 是 HTML。先剥标签，再把实体和连续空白收敛，

@@ -109,7 +109,7 @@ object LocalComicInfoParser {
                             "Genre" -> info.genre = text.take(MAX_FIELD_CHARS)
                             "Summary" -> info.summary = (info.summary.orEmpty() + text).take(MAX_SUMMARY_CHARS)
                             "Manga" -> info.manga = text
-                            "CommunityRating" -> info.rating = text.toFloatOrNull()
+                            "CommunityRating" -> info.rating = RatingScale.fromFivePoint(text.toDoubleOrNull())
                         }
                     }
                 }
