@@ -2,6 +2,7 @@ package xyz.sakulik.comic.model.metadata
 
 import org.simpleframework.xml.Element
 import org.simpleframework.xml.Root
+import xyz.sakulik.comic.model.db.ComicRegion
 
 /**
  * 符合 ComicRack 规范的 ComicInfo.xml 映射模型
@@ -87,9 +88,18 @@ data class ComicInfoPage(
 
     // 助手方法：组合出所有作者/参与者
     fun getAllAuthors(): String? {
-        val authors = listOfNotNull(writer, penciller, inker, coverArtist)
-            .flatMap { it.split(",").map { s -> s.trim() } }
+        val authors = listOfNotNull(writer, penciller, inker, coverArtist, letterer)
+            .flatMap { it.split(",").map { name -> name.trim() } }
+            .filter { it.isNotEmpty() }
             .distinct()
         return if (authors.isEmpty()) null else authors.joinToString(", ")
+    }
+
+    /** ComicRack 的 Manga 字段映射到本应用的阵营划分 */
+    fun mangaRegion(): ComicRegion = when {
+        manga.equals("Yes", ignoreCase = true) -> ComicRegion.MANGA
+        manga.equals("YesAndRightToLeft", ignoreCase = true) -> ComicRegion.MANGA
+        manga.equals("No", ignoreCase = true) -> ComicRegion.COMIC
+        else -> ComicRegion.UNKNOWN
     }
 }

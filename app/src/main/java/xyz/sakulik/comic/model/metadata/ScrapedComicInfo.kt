@@ -27,5 +27,19 @@ data class ScrapedComicInfo(
     val remoteId: String? = null,     // 远程数据库中的 ID (用于系列追踪)
     val issueTitle: String? = null,   // 具体的期号标题 (如: The Night Gwen Stacy Died)
     val issueNumber: Float? = null,  // 远程数据库中的独立期号
+    val volumeNumber: Float? = null, // 合订本的卷号；与 issueNumber 是两个概念，不可互相顶替
     val year: String? = null          // 发行年份 (如: 2012)
 )
+
+/**
+ * 跨源去重键。按标题去重会同时犯两个错：
+ * 中文名与英文名永不重合（去不掉），而同一系列的 volume 与 issue 结果标题相同（误删更全的 volume）。
+ *
+ * 必须带上 issueNumber：ComicVine 的每条 issue 结果 title 都是系列名、remoteId 都是 volume id，
+ * 不加期号会把同一系列的多个分期折叠成一条。
+ */
+fun ScrapedComicInfo.identityKey(): String {
+    val id = remoteId?.takeIf { it.isNotBlank() } ?: "title:${title.lowercase().trim()}"
+    val issue = issueNumber?.toString() ?: issueTitle?.lowercase()?.trim() ?: ""
+    return "${source.name}|$id|${format.name}|$issue"
+}
