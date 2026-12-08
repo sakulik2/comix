@@ -82,12 +82,17 @@ object LocalComicInfoParser {
 
         val info = ComicInfo()
         var eventType = parser.eventType
-        var currentTag = ""
+        // 标签栈：遇到内联标记（如 <i>）时，关闭子标签要回到父标签，
+        // 否则子标签之后的文本会落在空标签上而丢失
+        val tagStack = ArrayDeque<String>()
 
         while (eventType != XmlPullParser.END_DOCUMENT) {
             when (eventType) {
-                XmlPullParser.START_TAG -> currentTag = parser.name
+                XmlPullParser.START_TAG -> tagStack.addLast(parser.name)
                 XmlPullParser.TEXT -> {
+                    // 从栈顶往下找最近的已知字段：Summary 等字段内部可能有 <i>/<b> 之类的内联标记，
+                    // 只认栈顶会把这些标记里的文字丢掉
+                    val currentTag = tagStack.lastOrNull { it in KNOWN_TAGS }.orEmpty()
                     val text = parser.text?.trim()
                     if (!text.isNullOrEmpty()) {
                         when (currentTag) {
@@ -107,13 +112,23 @@ object LocalComicInfoParser {
                             "Editor" -> info.editor = text.take(MAX_FIELD_CHARS)
                             "Publisher" -> info.publisher = text.take(MAX_FIELD_CHARS)
                             "Genre" -> info.genre = text.take(MAX_FIELD_CHARS)
-                            "Summary" -> info.summary = (info.summary.orEmpty() + text).take(MAX_SUMMARY_CHARS)
+                            "Summary" -> {
+                                // 换行或内联标记会让同一个 Summary 产生多个 TEXT 事件，
+                                // 拼接时补空格，避免 "First.Second." 粘在一起
+                                val existing = info.summary
+                                info.summary = when {
+                                    existing.isNullOrEmpty() -> text
+                                    else -> "$existing $text"
+                                }.take(MAX_SUMMARY_CHARS)
+                            }
                             "Manga" -> info.manga = text
                             "CommunityRating" -> info.rating = RatingScale.fromFivePoint(text.toDoubleOrNull())
                         }
                     }
                 }
-                XmlPullParser.END_TAG -> currentTag = ""
+                XmlPullParser.END_TAG -> {
+                    if (tagStack.isNotEmpty()) tagStack.removeLast()
+                }
             }
             eventType = parser.next()
         }
@@ -126,4 +141,10 @@ object LocalComicInfoParser {
      */
     private const val MAX_FIELD_CHARS = 4_096
     private const val MAX_SUMMARY_CHARS = 200_000
+
+    private val KNOWN_TAGS = setOf(
+        "Title", "Series", "Number", "Count", "Volume", "Year", "Month", "Day",
+        "Writer", "Penciller", "Inker", "Letterer", "CoverArtist", "Editor",
+        "Publisher", "Genre", "Summary", "Manga", "CommunityRating"
+    )
 }

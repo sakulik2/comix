@@ -38,8 +38,7 @@ android {
         }
     }
 
-    signingConfigs {
-        if (keystoreProperties.containsKey("storeFile")) {
+    signingConfigs {        if (keystoreProperties.containsKey("storeFile")) {
             create("release") {
                 // 绝对路径直接用，相对路径按仓库根目录解析
                 val configuredStore = File(keystoreProperties.getProperty("storeFile"))
@@ -52,6 +51,13 @@ android {
                 keyAlias = keystoreProperties.getProperty("keyAlias")
                 keyPassword = keystoreProperties.getProperty("keyPassword")
             }
+        }
+    }
+
+    testOptions {
+        unitTests {
+            // Robolectric 需要合并后的资源与 manifest 才能启动 Android 运行时
+            isIncludeAndroidResources = true
         }
     }
 
@@ -163,9 +169,12 @@ dependencies {
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
-
     // 测试桩依赖（恢复此部分以防 AS 触发 testClasses 任务抛错）
     testImplementation("junit:junit:4.13.2")
+    // Robolectric 让 Android 的 XmlPullParser / ContentResolver 在 JVM 测试里可用，
+    // 用来覆盖 ComicInfo.xml 解析与 SAF 查找，无需模拟器
+    testImplementation("org.robolectric:robolectric:4.15.1")
+    testImplementation("androidx.test:core:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
 }

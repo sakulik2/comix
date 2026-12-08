@@ -46,6 +46,8 @@ object LocalComicInfoWriter {
             writeTag(serializer, "Year", comic.year)
             writeTag(serializer, "CommunityRating", RatingScale.toFivePoint(comic.rating))
             writeTag(serializer, "Manga", if (comic.region == ComicRegion.MANGA) "Yes" else "No")
+            // Count 是本卷的总期数，PageCount 是本文件的页数，两者含义不同
+            writeTag(serializer, "Count", comic.totalIssues?.takeIf { it > 0 }?.toString())
             writeTag(serializer, "PageCount", comic.totalPages.takeIf { it > 0 }?.toString())
 
             // 只标出封面页，避免为每一页生成一个 <Page> 节点
@@ -73,26 +75,14 @@ object LocalComicInfoWriter {
     private fun writeTag(serializer: org.xmlpull.v1.XmlSerializer, tag: String, value: String?) {
         if (value.isNullOrEmpty()) return
         serializer.startTag(null, tag)
-        // 作者名和简介里常有 & 与 <，XmlSerializer 不会自动转义，手写出来会是非法 XML
+        // XmlSerializer 自己会转义 & < >，这里只负责剔除 XML 1.0 不允许的控制字符
         serializer.text(value.toXmlText())
         serializer.endTag(null, tag)
     }
 
-    /** 去掉 XML 1.0 不允许的控制字符，再转义五个预定义实体 */
-    internal fun String.toXmlText(): String = buildString(length) {
-        for (ch in this@toXmlText) {
-            when (ch) {
-                '&' -> append("&amp;")
-                '<' -> append("&lt;")
-                '>' -> append("&gt;")
-                '"' -> append("&quot;")
-                '\'' -> append("&apos;")
-                // XML 1.0 合法范围：\t \n \r 以及 >= 0x20
-                '\t', '\n', '\r' -> append(ch)
-                else -> if (ch >= ' ') append(ch)
-            }
-        }
-    }
+    /** 去掉 XML 1.0 不允许的控制字符；转义交给 XmlSerializer，重复转义会写出 &amp;amp; */
+    internal fun String.toXmlText(): String =
+        filter { ch -> ch == '\t' || ch == '\n' || ch == '\r' || ch >= ' ' }
 
     private fun Float.formatNumber(): String = if (this % 1f == 0f) toInt().toString() else toString()
 
