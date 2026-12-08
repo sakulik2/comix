@@ -46,3 +46,7 @@ Thumbs.db
 
 # Temp files
 issues.md
+# API 探测输出（调试时 curl 下来的响应，不要提交）
+*.probe.json
+cv_*.json
+bgm_*.json
