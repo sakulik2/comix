@@ -56,14 +56,25 @@ class ComicVineDTOMappingTest {
     }
 
     @Test
-    fun `person_credits 里只保留作者位的人`() {
+    fun `person_credits 保留作者与画面、上色、嵌字`() {
         val credits = listOf(
             ComicVineCredit("Scott Snyder", "writer"),
             ComicVineCredit("Greg Capullo", "penciller, inker"),
             ComicVineCredit("Dave Stewart", "colorist"),
+            ComicVineCredit("Todd Klein", "letterer"),
+            ComicVineCredit("Some Editor", "editor"),
             ComicVineCredit("Scott Snyder", "writer")
         )
-        assertEquals(listOf("Scott Snyder", "Greg Capullo"), credits.toAuthorNames())
+        assertEquals(
+            listOf("Scott Snyder", "Greg Capullo", "Dave Stewart", "Todd Klein"),
+            credits.toAuthorNames()
+        )
+    }
+
+    @Test
+    fun `英式拼写的 colourist 也认得`() {
+        val credits = listOf(ComicVineCredit("Jamie Grant", "colourist"))
+        assertEquals(listOf("Jamie Grant"), credits.toAuthorNames())
     }
 
     @Test

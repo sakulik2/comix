@@ -181,7 +181,8 @@ data class ComicVinePublisher(
 
 /**
  * person_credits 里同一个人可能以多个 role 出现（"writer, penciller"）。
- * 解析角色后按责任分工保留作者，纯上色/编辑不进作者列表。
+ * 解析角色后保留创作岗位的人名；ComicVine 的 role 用词很粗，
+ * 既有 "writer" 也有 "colourist" 这种英式拼法。
  */
 data class ComicVineCredit(
     val name: String?,
@@ -207,7 +208,10 @@ private fun String?.isAuthorRole(): Boolean {
     return AUTHOR_ROLES.any { it in value }
 }
 
-private val AUTHOR_ROLES = listOf("writer", "penciller", "artist", "inker", "cover")
+private val AUTHOR_ROLES = listOf(
+    "writer", "penciller", "artist", "inker",
+    "cover", "colorist", "colourist", "color", "letterer", "lettering"
+)
 
 /**
  * concepts 是 ComicVine 的题材标签，但也混进了变体封面
