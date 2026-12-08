@@ -10,6 +10,8 @@ import xyz.sakulik.comic.R
 import xyz.sakulik.comic.model.network.RetrofitClient
 import xyz.sakulik.comic.model.network.bangumi.BangumiService
 import xyz.sakulik.comic.model.network.comicvine.ComicVineService
+import xyz.sakulik.comic.model.network.comicvine.toAuthorNames
+import xyz.sakulik.comic.model.network.comicvine.toGenreLabels
 import xyz.sakulik.comic.utils.UiText
 /**
  * 元数据仓库类；负责协调不同来源（如 ComicVine, Bangumi）的元数据刮削。
@@ -79,7 +81,7 @@ class MetadataRepository(private val context: android.content.Context) {
         withContext(Dispatchers.IO) {
             try {
                 val response = comicVineService.getIssues(
-                    filter = "volume:$volumeId,issue_number:${formatNumber(issueNumber)}"
+                    filter = "volume:$volumeId,issue_number:${issueNumber.formatNumber()}"
                 )
                 response.results?.firstOrNull()?.toDomainModel()
             } catch (e: Exception) {
@@ -109,18 +111,11 @@ class MetadataRepository(private val context: android.content.Context) {
             )
         }
 
-        // volume 与 issue 的字段集不同，分开请求；单期命中时能直接拿到期名与期号
-        val volumeResults = searchComicVineResource(
-            keyword,
-            resources = "volume",
-            fieldList = ComicVineService.VOLUME_FIELD_LIST
-        )
+        // search 端点的 volume 与 issue 只有基础字段，不传 field_list（它不支持，传了会截断结果）
+        val volumeResults = searchComicVineResource(keyword, resources = "volume")
+        // issue 结果是可选的增强，失败不应拖垮 volume 结果
         val issueResults = runCatching {
-            searchComicVineResource(
-                keyword,
-                resources = "issue",
-                fieldList = ComicVineService.ISSUE_FIELD_LIST
-            )
+            searchComicVineResource(keyword, resources = "issue")
         }.getOrDefault(emptyList())
 
         return volumeResults + issueResults
@@ -128,14 +123,9 @@ class MetadataRepository(private val context: android.content.Context) {
 
     private suspend fun searchComicVineResource(
         keyword: String,
-        resources: String,
-        fieldList: String
+        resources: String
     ): List<ScrapedComicInfo> {
-        val response = comicVineService.searchMetadata(
-            query = keyword,
-            resources = resources,
-            fieldList = fieldList
-        )
+        val response = comicVineService.searchMetadata(query = keyword, resources = resources)
         val error = response.error
         if (!error.isNullOrBlank() && error != "OK") {
             throw ScrapeException(
@@ -145,6 +135,77 @@ class MetadataRepository(private val context: android.content.Context) {
         }
         return response.results.orEmpty().map { it.toDomainModel() }
     }
+
+    /**
+     * ComicVine 的作者与题材分布在两个详情端点上，search 结果里都没有：
+     * - /api/volume/4050-{id} 提供 concepts（题材）与出版社
+     * - /api/issue/4000-{id} 提供 person_credits（作者）
+     *
+     * 只对最终被选中的条目调用，避免每条候选都多打两次请求。
+     * 任一步失败都返回已拿到的部分，不抛异常中断刮削。
+     */
+    suspend fun enrichComicVineDetail(info: ScrapedComicInfo): ScrapedComicInfo =
+        withContext(Dispatchers.IO) {
+            val volumeId = info.remoteId ?: return@withContext info
+            var enriched = info
+
+            runCatching { comicVineService.getVolume(volumeId) }.getOrNull()
+                ?.takeIf { it.error == "OK" }
+                ?.results
+                ?.toDomainModel()
+                ?.let { detail ->
+                    enriched = enriched.copy(
+                        authors = detail.authors.ifEmpty { enriched.authors },
+                        summary = enriched.summary ?: detail.summary,
+                        genres = detail.genres.ifEmpty { enriched.genres },
+                        publisher = enriched.publisher ?: detail.publisher,
+                        year = enriched.year ?: detail.year
+                    )
+                }
+
+            // ComicVine 的 volume 级 person_credits 始终为空，作者只能从 issue 详情取。
+            // 合订本没有期号，退回取该 volume 的第一期：它收录的正是这一卷的内容。
+            val issueId = findIssueIdForCredits(volumeId, enriched.issueNumber)
+            if (issueId != null) {
+                runCatching { comicVineService.getIssue(issueId) }
+                    .getOrNull()
+                    ?.takeIf { it.error == "OK" }
+                    ?.results
+                    ?.let { detail ->
+                        val issueAuthors = detail.personCredits.orEmpty().toAuthorNames()
+                        val issueGenres = detail.conceptCredits.orEmpty().toGenreLabels()
+                        enriched = enriched.copy(
+                            authors = issueAuthors.ifEmpty { enriched.authors },
+                            genres = enriched.genres.ifEmpty { issueGenres },
+                            issueTitle = enriched.issueTitle ?: detail.name,
+                            year = enriched.year ?: detail.coverDate?.take(4)
+                                ?.takeIf { it.toIntOrNull() != null }
+                        )
+                    }
+            }
+
+            enriched
+        }
+
+    private suspend fun findIssueIdForCredits(volumeId: String, issueNumber: Float?): String? {
+        val matches = runCatching {
+            comicVineService.getIssues(
+                filter = if (issueNumber != null) {
+                    "volume:$volumeId,issue_number:${issueNumber.formatNumber()}"
+                } else {
+                    "volume:$volumeId"
+                },
+                limit = 1
+            )
+        }.getOrNull()
+            ?.takeIf { it.error == "OK" }
+            ?.results
+            .orEmpty()
+        return matches.firstOrNull()?.id?.toString()
+    }
+
+    private fun Float.formatNumber(): String =
+        if (this % 1f == 0f) toInt().toString() else toString()
 
     private suspend fun searchBangumi(keyword: String): List<ScrapedComicInfo> {
         val response = bangumiService.searchSubjects(keywords = keyword)
@@ -176,9 +237,6 @@ class MetadataRepository(private val context: android.content.Context) {
                 info
             }
         }
-
-    private fun formatNumber(value: Float): String =
-        if (value % 1f == 0f) value.toInt().toString() else value.toString()
 
     private fun Throwable.toScrapeException(): ScrapeException =
         if (this is ScrapeException) this else ScrapeException(

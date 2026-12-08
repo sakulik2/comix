@@ -151,11 +151,10 @@ class ScrapeViewModel(
         val currentVol = _selectedVolume.value
 
         viewModelScope.launch(Dispatchers.IO) {
-            // Bangumi 的结果只有简介，作者/评分要按 id 补全
-            val enriched = if (info.source == ScrapeSource.BANGUMI) {
-                repository.enrichBangumiDetail(info)
-            } else {
-                info
+            // 两个源的搜索接口都只给基础字段，作者/题材/评分要按 id 补全
+            val enriched = when (info.source) {
+                ScrapeSource.BANGUMI -> repository.enrichBangumiDetail(info)
+                ScrapeSource.COMIC_VINE -> repository.enrichComicVineDetail(info)
             }
 
             // 与自动刮削共用同一套封面下载与资源限制，避免手动路径 OOM

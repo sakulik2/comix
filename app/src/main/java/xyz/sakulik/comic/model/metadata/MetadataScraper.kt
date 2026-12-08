@@ -54,11 +54,11 @@ object MetadataScraper {
                 val match = MetadataMatcher.pickBest(comic, candidates)
                     ?: return@withContext AutoScrapeResult.NoConfidentMatch
 
-                // Bangumi 搜索只返回简介，作者/评分/出版社要按 id 查详情
-                val bestVolume = if (match.info.source == ScrapeSource.BANGUMI) {
-                    repository.enrichBangumiDetail(match.info)
-                } else {
-                    match.info
+                // 两个源的搜索接口都只给基础字段：ComicVine 的作者/题材在详情端点，
+                // Bangumi 的作者/评分/出版社在 /v0/subjects/{id}
+                val bestVolume = when (match.info.source) {
+                    ScrapeSource.BANGUMI -> repository.enrichBangumiDetail(match.info)
+                    ScrapeSource.COMIC_VINE -> repository.enrichComicVineDetail(match.info)
                 }
 
                 var issueTitle = comic.issueTitle
