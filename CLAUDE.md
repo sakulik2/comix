@@ -10,7 +10,7 @@ JDK 17 是硬性要求（`compileOptions` 与 Kotlin `jvmTarget` 都锁在 17）
 - 跑 JVM 测试：`./gradlew test`
 - 发版：改好 `versionCode` / `versionName` 后推送 `v<versionName>` 标签，由 `.github/workflows/release.yml` 构建、签名并发布到 GitHub Releases（签名 job 需要在 `release` Environment 里手动批准）。本地也可以走 Android Studio：**Build > Generate App Bundles or APKs**
 
-首次构建由 KSP 生成 Room 代码。CI 是 `.github/workflows/ci.yml`，push 到 main 和 PR 时跑 `assembleDebug test`。JVM 测试放 `app/src/test`，`./gradlew test` 会跑；设备测试放 `app/src/androidTest`，目前还没有。`app/build.gradle.kts` 里的 `testClasses` 是给 IDE 用的桩任务。类名和方法名按被测行为命名，例如 `ComicNameParserTest`。优先覆盖解析、loader、数据库行为和 ViewModel 状态迁移。不要提交 `build/` 或 IDE 文件。
+首次构建由 KSP 生成 Room 代码。CI 是 `.github/workflows/ci.yml`，push 到 main 和 PR 时跑 `assembleDebug test`。JVM 测试放 `app/src/test`，`./gradlew test` 会跑；需要 Android API（XmlPullParser、ContentResolver 等）的测试用 Robolectric，类上加 `@RunWith(RobolectricTestRunner::class)` 与 `@Config(sdk = [34])`（Robolectric 4.15 支持到 SDK 35，而 compileSdk 是 37）。设备测试放 `app/src/androidTest`，目前还没有。`app/build.gradle.kts` 里的 `testClasses` 是给 IDE 用的桩任务。类名和方法名按被测行为命名，例如 `ComicNameParserTest`。优先覆盖解析、loader、数据库行为和 ViewModel 状态迁移。不要提交 `build/` 或 IDE 文件。
 
 ## 代码风格
 
@@ -37,7 +37,7 @@ app/schemas/   已导出的 Room schema
 ## 需要留意的架构约定
 
 - **没有 DI 框架。** AGP 9 与 Hilt 不兼容后已移除 Hilt，依赖全靠手写单例，例如 `AppDatabase.getDatabase(context)`。不要加 Hilt/Koin。
-- **Room schema 已导出。** 改动 `model/db/` 里的实体必须同时提升 `AppDatabase` 的 `version`、在 `DatabaseMigrations.ALL` 里加迁移，并提交 `app/schemas/` 下新生成的 JSON。当前 version 13。
+- **Room schema 已导出。** 改动 `model/db/` 里的实体必须同时提升 `AppDatabase` 的 `version`、在 `DatabaseMigrations.ALL` 里加迁移，并提交 `app/schemas/` 下新生成的 JSON。当前 version 16。
 - **构建变体有代码差异。** 自动更新功能只存在于 `app/src/release/`，`app/src/debug/` 是对应的空壳。改更新相关逻辑要同时看两个 source set。
 - **Loader 按来源分派。** 本地压缩包 / PDF / 远程流三条路径由 `model/loader/ComicPageLoaderFactory.kt` 选择，`ComicPageLoader` 是共同接口；新格式从这里接入。
 - **资源保护限制是有意的。** `ArchiveResourceLimits.kt`、`RemoteResourceLimits.kt` 限制条目数、单页大小和解码像素，别为了"支持更大的文件"直接放开。
