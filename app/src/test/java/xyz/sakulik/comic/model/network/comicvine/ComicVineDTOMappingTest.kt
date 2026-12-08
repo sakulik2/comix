@@ -133,6 +133,17 @@ class ComicVineDTOMappingTest {
     }
 
     @Test
+    fun `奖项不算题材`() {
+        // Watchmen 的 concepts 里混着 "Eisner Awards"
+        val concepts = listOf(
+            ComicVineConcept("Eisner Awards"),
+            ComicVineConcept("Hugo Award"),
+            ComicVineConcept("Sexual Violence")
+        )
+        assertEquals(listOf("Sexual Violence"), concepts.toGenreLabels())
+    }
+
+    @Test
     fun `搜索结果的 volume 详情没有作者时为空列表`() {
         // ComicVine 的 volume 级 person_credits 始终返回空，作者在 issue 详情里
         val volume = ComicVineVolume(

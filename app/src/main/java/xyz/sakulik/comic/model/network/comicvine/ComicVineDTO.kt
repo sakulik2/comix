@@ -218,18 +218,23 @@ private val AUTHOR_ROLES = listOf(
 )
 
 /**
- * concepts 是 ComicVine 的题材标签，但也混进了变体封面
- * （"Variant Cover"、"Variant Exclusive: C2E2"）这类出版信息，不是题材。
+ * concepts 是 ComicVine 的题材标签，但也混进了出版信息而不是题材：
+ * 变体封面（"Variant Cover"、"Variant Exclusive: C2E2"）和奖项（"Eisner Awards"）。
  */
 internal fun List<ComicVineConcept>.toGenreLabels(): List<String> =
     asSequence()
         .mapNotNull { it.name?.trim() }
         .filter { it.isNotEmpty() }
-        .filterNot { it.lowercase().startsWith(VARIANT_PREFIX) }
+        .filterNot { it.isPublishingMetadata() }
         .distinct()
         .toList()
 
-private const val VARIANT_PREFIX = "variant"
+private fun String.isPublishingMetadata(): Boolean {
+    val value = lowercase()
+    return value.startsWith("variant") ||
+        value.endsWith("award") || value.endsWith("awards") ||
+        value.contains(" award ")
+}
 
 /**
  * ComicVine 的 description 是 HTML。先剥标签，再把实体和连续空白收敛，
