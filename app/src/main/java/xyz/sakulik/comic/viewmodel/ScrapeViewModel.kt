@@ -13,6 +13,7 @@ import xyz.sakulik.comic.model.db.ComicDao
 import xyz.sakulik.comic.model.db.ComicEntity
 import xyz.sakulik.comic.model.db.ComicFormat
 import xyz.sakulik.comic.model.metadata.FilenameCleaner
+import xyz.sakulik.comic.model.metadata.MetadataMerger
 import xyz.sakulik.comic.model.metadata.MetadataRepository
 import xyz.sakulik.comic.model.metadata.MetadataScraper
 import xyz.sakulik.comic.model.metadata.ScrapeException
@@ -173,32 +174,12 @@ class ScrapeViewModel(
                 MetadataScraper.downloadCover(getApplication(), url)
             } ?: comic.coverCachePath
 
-            // 合并逻辑：如果已经有了系列 (Volume)，则使用其标题
-            val seriesName = currentVol?.title ?: enriched.title
-            val issueTitle = if (currentVol != null) enriched.issueTitle else null
-            val issueNumber = enriched.issueNumber ?: comic.issueNumber
-            val volumeNumber = enriched.volumeNumber ?: comic.volumeNumber
-
-            val updatedComic = comic.copy(
-                seriesName = seriesName,
-                issueTitle = if (issueTitle == seriesName) null else issueTitle, // 去重
-                issueNumber = issueNumber,
-                volumeNumber = volumeNumber,
-                seriesVolumeNumber = enriched.seriesVolumeNumber ?: comic.seriesVolumeNumber,
-                coverCachePath = finalCoverPath,
-                remoteSeriesId = currentVol?.remoteId ?: enriched.remoteId,
-                region = enriched.region,
-                format = if (enriched.format != ComicFormat.UNKNOWN) enriched.format else comic.format,
-                authors = enriched.authors.joinToString(", ").takeIf { it.isNotEmpty() }
-                    ?: currentVol?.authors?.joinToString(", ")
-                    ?: comic.authors,
-                summary = enriched.summary ?: currentVol?.summary ?: comic.summary,
-                genres = enriched.genres.joinToString(", ").takeIf { it.isNotEmpty() }
-                    ?: currentVol?.genres?.joinToString(", ")
-                    ?: comic.genres,
-                publisher = enriched.publisher ?: currentVol?.publisher ?: comic.publisher,
-                rating = enriched.rating ?: comic.rating,
-                year = enriched.year ?: currentVol?.year ?: comic.year
+            // 合并规则与自动刮削共用 MetadataMerger；手动流程多一个用户先选中的系列作为兜底
+            val updatedComic = MetadataMerger.merge(
+                comic = comic,
+                info = enriched,
+                series = currentVol,
+                coverPath = finalCoverPath
             )
             dao.update(updatedComic)
             targetComic = updatedComic

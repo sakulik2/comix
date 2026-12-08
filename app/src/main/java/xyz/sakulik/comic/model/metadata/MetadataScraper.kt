@@ -67,7 +67,6 @@ object MetadataScraper {
 
                 var issueTitle = comic.issueTitle
                 var issueNumber = comic.issueNumber
-                var volumeNumber = comic.volumeNumber
                 var coverPath = comic.coverCachePath
 
                 // Layer 2：搜索结果直接命中某期时，用期级信息替换系列级信息
@@ -100,43 +99,21 @@ object MetadataScraper {
                     }
                 }
 
-                // 期名与系列名相同就清空，交给 UI 拼装出 "#5"
-                if (issueTitle != null && issueTitle.trim().equals(bestVolume.title, ignoreCase = true)) {
-                    issueTitle = null
-                }
-
-                // 卷号与期号是不同概念，分别写回各自字段
-                if (
-                    volumeNumber == null &&
-                    bestVolume.format in COLLECTED_FORMATS &&
-                    bestVolume.volumeNumber != null
-                ) {
-                    volumeNumber = bestVolume.volumeNumber
-                }
+                // 期级修正结果并回刮削对象，再交给统一的合并逻辑
+                val effective = bestVolume.copy(
+                    issueTitle = issueTitle,
+                    issueNumber = issueNumber
+                )
 
                 val oldSeriesName = comic.seriesName.takeIf { it.isNotBlank() }
-                val newSeriesName = bestVolume.title.takeIf { it.isNotBlank() }
-
-                val updated = comic.copy(
-                    coverCachePath = coverPath,
-                    seriesName = newSeriesName ?: comic.seriesName,
-                    issueTitle = issueTitle,
-                    issueNumber = issueNumber,
-                    volumeNumber = volumeNumber,
-                    seriesVolumeNumber = bestVolume.seriesVolumeNumber ?: comic.seriesVolumeNumber,
-                    remoteSeriesId = bestVolume.remoteId ?: comic.remoteSeriesId,
-                    region = bestVolume.region,
-                    format = bestVolume.format.takeIf { it != ComicFormat.UNKNOWN } ?: comic.format,
-                    authors = bestVolume.authors.joinToString(", ").takeIf { it.isNotEmpty() } ?: comic.authors,
-                    summary = bestVolume.summary ?: comic.summary,
-                    genres = bestVolume.genres.joinToString(", ").takeIf { it.isNotEmpty() } ?: comic.genres,
-                    publisher = bestVolume.publisher ?: comic.publisher,
-                    rating = bestVolume.rating ?: comic.rating,
-                    year = bestVolume.year ?: comic.year
+                val updated = MetadataMerger.merge(
+                    comic = comic,
+                    info = effective,
+                    coverPath = coverPath
                 )
                 dao.update(updated)
 
-                if (newSeriesName != null) {
+                if (updated.seriesName.isNotBlank()) {
                     propagateSeriesMetadata(
                         dao = dao,
                         oldSeriesName = oldSeriesName,
