@@ -231,6 +231,7 @@ class LibraryScanWorker(
             issueNumber = issueNum,
             volumeNumber = volNum,
             seriesVolumeNumber = seriesVolNum,
+            totalIssues = local?.count,
             year = year,
             authors = local?.getAllAuthors(),
             summary = local?.summary,

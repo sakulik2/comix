@@ -948,7 +948,11 @@ fun SeriesHeader(group: SeriesGroupData) {
             
             val metaInfo = listOfNotNull(
                 sample.publisher,
-                yearText
+                yearText,
+                // ComicInfo 的 Count：这个系列总共多少期，与本地存了几本无关
+                sample.totalIssues?.takeIf { it > 0 }?.let {
+                    pluralStringResource(R.plurals.series_total_issues, it, it)
+                }
             ).joinToString(" • ")
             
             if (metaInfo.isNotBlank()) {

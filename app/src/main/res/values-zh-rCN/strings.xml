@@ -24,6 +24,9 @@
     <plurals name="bookshelf_volume_count">
         <item quantity="other">%d 册</item>
     </plurals>
+    <plurals name="series_total_issues">
+        <item quantity="other">共 %d 期</item>
+    </plurals>
 
     <!-- 地区筛选 tab -->
     <string name="region_all">全部</string>

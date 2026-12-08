@@ -56,6 +56,49 @@ object DatabaseMigrations {
                 // 系列卷次与「这本书是第几卷」是两个概念，之前只剩 volumeNumber 一个字段
                 connection.execSQL("ALTER TABLE `comic_books` ADD COLUMN `seriesVolumeNumber` REAL")
             }
+        },
+        object : Migration(14, 15) {
+            override fun migrate(connection: SQLiteConnection) {
+                // ComicInfo 的 Count：系列/本卷的总期数，与本地藏书量无关
+                connection.execSQL("ALTER TABLE `comic_books` ADD COLUMN `totalIssues` INTEGER")
+            }
+        },
+        object : Migration(15, 16) {
+            override fun migrate(connection: SQLiteConnection) {
+                // 删掉从未被写入的 `series` 列。
+                // 低版本 SQLite 不支持 DROP COLUMN（minSdk 26 的 SQLite 远低于 3.35），
+                // 只能重建表再搬数据。
+                connection.execSQL("ALTER TABLE `comic_books` RENAME TO `comic_books_legacy`")
+                connection.execSQL("DROP INDEX IF EXISTS `index_comic_books_location`")
+                createComicBooksV16(connection)
+                connection.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `comic_books` (
+                        `id`, `title`, `uri`, `extension`, `totalPages`, `currentPage`,
+                        `lastReadTime`, `addedTime`, `coverCachePath`, `authors`,
+                        `summary`, `genres`, `publisher`, `rating`, `region`, `format`,
+                        `seriesName`, `issueTitle`, `remoteSeriesId`, `issueNumber`,
+                        `volumeNumber`, `seriesVolumeNumber`, `totalIssues`, `year`,
+                        `source`, `location`, `lastModified`, `fileSize`, `remark`,
+                        `customCoverPage`
+                    )
+                    SELECT
+                        `id`, `title`, `uri`, `extension`, `totalPages`, `currentPage`,
+                        `lastReadTime`, `addedTime`, `coverCachePath`, `authors`,
+                        `summary`, `genres`, `publisher`, `rating`, `region`, `format`,
+                        `seriesName`, `issueTitle`, `remoteSeriesId`, `issueNumber`,
+                        `volumeNumber`, `seriesVolumeNumber`, `totalIssues`, `year`,
+                        `source`, `location`, `lastModified`, `fileSize`, `remark`,
+                        `customCoverPage`
+                    FROM `comic_books_legacy`
+                    ORDER BY `lastReadTime` DESC, `id` DESC
+                    """.trimIndent()
+                )
+                connection.execSQL("DROP TABLE `comic_books_legacy`")
+                connection.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_comic_books_location` ON `comic_books` (`location`)"
+                )
+            }
         }
     )
 
@@ -137,6 +180,50 @@ object DatabaseMigrations {
         )
         connection.execSQL(
             "CREATE UNIQUE INDEX IF NOT EXISTS `index_comic_books_location` ON `comic_books` (`location`)"
+        )
+    }
+
+    /**
+     * v16 的 comic_books 建表语句：去掉了从未写入的 `series` 列，
+     * 并带上 v14/v15 新增的 seriesVolumeNumber 与 totalIssues。
+     * v13 的老迁移必须继续用 [createComicBooks]，它的目标 schema 就是带 series 的 v13。
+     */
+    private fun createComicBooksV16(connection: SQLiteConnection) {
+        connection.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `comic_books` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `title` TEXT NOT NULL,
+                `uri` TEXT NOT NULL,
+                `extension` TEXT NOT NULL,
+                `totalPages` INTEGER NOT NULL,
+                `currentPage` INTEGER NOT NULL,
+                `lastReadTime` INTEGER NOT NULL,
+                `addedTime` INTEGER NOT NULL,
+                `coverCachePath` TEXT,
+                `authors` TEXT,
+                `summary` TEXT,
+                `genres` TEXT,
+                `publisher` TEXT,
+                `rating` REAL,
+                `region` TEXT NOT NULL,
+                `format` TEXT NOT NULL,
+                `seriesName` TEXT NOT NULL,
+                `issueTitle` TEXT,
+                `remoteSeriesId` TEXT,
+                `issueNumber` REAL,
+                `volumeNumber` REAL,
+                `seriesVolumeNumber` REAL,
+                `totalIssues` INTEGER,
+                `year` TEXT,
+                `source` TEXT NOT NULL,
+                `location` TEXT NOT NULL,
+                `lastModified` INTEGER NOT NULL,
+                `fileSize` INTEGER NOT NULL,
+                `remark` TEXT,
+                `customCoverPage` INTEGER
+            )
+            """.trimIndent()
         )
     }
 

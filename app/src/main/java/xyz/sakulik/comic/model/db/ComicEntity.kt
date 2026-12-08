@@ -20,7 +20,6 @@ data class ComicEntity(
     val coverCachePath: String? = null, // 本地封面缓存路径
 
     // Metadata 扩展字段 (Phase 1)
-    val series: String? = null,
     val authors: String? = null,     // 支持多个作者存为逗号分隔字符串
     val summary: String? = null,
     val genres: String? = null,      // 支持多个题材存为逗号分隔字符串
@@ -36,6 +35,7 @@ data class ComicEntity(
     val issueNumber: Float? = null,  //\ 第几话/期，使用 Float 兼容 15 倍等增刊号
     val volumeNumber: Float? = null, // 这本书在系列中的卷号（"Vol. 3" 里的 3）
     val seriesVolumeNumber: Float? = null, // 系列自身的卷次（Batman Vol.3 与 Batman Vol.1 是两个系列）
+    val totalIssues: Int? = null,    // 本系列/本卷的总期数（ComicInfo 的 Count），不代表本地藏书量
     val year: String? = null,        // 发行年份 (智能防冲突层关键字段)
 
     // Hybrid Architecture (Local + Cloud)
