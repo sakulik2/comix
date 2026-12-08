@@ -27,7 +27,8 @@ data class ScrapedComicInfo(
     val remoteId: String? = null,     // 远程数据库中的 ID (用于系列追踪)
     val issueTitle: String? = null,   // 具体的期号标题 (如: The Night Gwen Stacy Died)
     val issueNumber: Float? = null,  // 远程数据库中的独立期号
-    val volumeNumber: Float? = null, // 合订本的卷号；与 issueNumber 是两个概念，不可互相顶替
+    val volumeNumber: Float? = null, // 这本书在系列中的卷号；与 issueNumber 是两个概念，不可互相顶替
+    val seriesVolumeNumber: Float? = null, // 系列自身卷次（Batman Vol.3），用于区分同名的不同系列
     val year: String? = null          // 发行年份 (如: 2012)
 )
 

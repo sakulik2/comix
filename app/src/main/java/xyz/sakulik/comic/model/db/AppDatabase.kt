@@ -11,7 +11,7 @@ import androidx.room.RoomDatabase
         CollectionEntity::class,
         CollectionComicCrossRef::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {

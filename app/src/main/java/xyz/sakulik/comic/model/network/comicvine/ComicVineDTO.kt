@@ -94,6 +94,7 @@ data class ComicVineVolume(
             region = ComicRegion.COMIC,
             format = FormatInference.infer(titleStr),
             remoteId = id.toString(),
+            seriesVolumeNumber = FormatInference.seriesVolume(titleStr),
             year = startYear
         )
     }

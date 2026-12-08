@@ -244,7 +244,10 @@ class BookshelfViewModel(
 
             //\ 2 初步按系列聚合
             val tempGroups = mutableListOf<BookshelfItem>()
-            val groupedMap = filteredList.groupBy { "${it.seriesName}|${it.format}|${it.year}|${it.remoteSeriesId}" }
+            // 同一系列名的不同卷次（Batman Vol.3 与 Batman Vol.1）是两个系列，必须参与分组
+            val groupedMap = filteredList.groupBy {
+                "${it.seriesName}|${it.format}|${it.year}|${it.remoteSeriesId}|${it.seriesVolumeNumber}"
+            }
 
             for ((_, booksInSeries) in groupedMap) {
                 val firstBook = booksInSeries.first()
@@ -304,9 +307,14 @@ class BookshelfViewModel(
                         val group = item.group
                         val sName = group.seriesName
                         val disambiguation = if ((nameCountMap[sName] ?: 0) > 1) {
-                            listOfNotNull(group.coverComic.year, group.coverComic.format.name.takeIf { it != "UNKNOWN" }).joinToString(", ")
+                            listOfNotNull(
+                                group.coverComic.seriesVolumeNumber
+                                    ?.let { "Vol. ${it.toInt()}" },
+                                group.coverComic.year,
+                                group.coverComic.format.name.takeIf { it != "UNKNOWN" }
+                            ).joinToString(", ")
                         } else null
-                        
+
                         BookshelfItem.SeriesGroup(group.copy(disambiguation = disambiguation, displayBadge = disambiguation))
                     }
                 }

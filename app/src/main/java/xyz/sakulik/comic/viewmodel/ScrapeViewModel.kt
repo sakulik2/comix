@@ -173,6 +173,7 @@ class ScrapeViewModel(
                 issueTitle = if (issueTitle == seriesName) null else issueTitle, // 去重
                 issueNumber = issueNumber,
                 volumeNumber = volumeNumber,
+                seriesVolumeNumber = enriched.seriesVolumeNumber ?: comic.seriesVolumeNumber,
                 coverCachePath = finalCoverPath,
                 remoteSeriesId = currentVol?.remoteId ?: enriched.remoteId,
                 region = enriched.region,

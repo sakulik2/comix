@@ -209,7 +209,9 @@ class LibraryScanWorker(
 
         val series = local?.series?.takeIf { it.isNotBlank() } ?: parsed.seriesName
         val issueNum = local?.number?.toFloatOrNull() ?: parsed.issueNumber
-        val volNum = local?.volume?.toFloat() ?: parsed.volumeNumber
+        // ComicInfo 的 Volume 是系列卷次，文件名里的 "Vol. N" 是这本书自身的卷号，两者不能互相顶替
+        val seriesVolNum = local?.volume?.toFloat()
+        val volNum = parsed.volumeNumber
         val year = local?.year?.toString() ?: parsed.year
 
         val title = buildString {
@@ -228,6 +230,7 @@ class LibraryScanWorker(
             format = parsed.format,
             issueNumber = issueNum,
             volumeNumber = volNum,
+            seriesVolumeNumber = seriesVolNum,
             year = year,
             authors = local?.getAllAuthors(),
             summary = local?.summary,

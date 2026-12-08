@@ -50,6 +50,12 @@ object DatabaseMigrations {
             override fun migrate(connection: SQLiteConnection) {
                 connection.execSQL("ALTER TABLE `comic_books` ADD COLUMN `customCoverPage` INTEGER")
             }
+        },
+        object : Migration(13, 14) {
+            override fun migrate(connection: SQLiteConnection) {
+                // 系列卷次与「这本书是第几卷」是两个概念，之前只剩 volumeNumber 一个字段
+                connection.execSQL("ALTER TABLE `comic_books` ADD COLUMN `seriesVolumeNumber` REAL")
+            }
         }
     )
 

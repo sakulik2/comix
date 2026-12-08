@@ -119,6 +119,7 @@ object MetadataScraper {
                     issueTitle = issueTitle,
                     issueNumber = issueNumber,
                     volumeNumber = volumeNumber,
+                    seriesVolumeNumber = bestVolume.seriesVolumeNumber ?: comic.seriesVolumeNumber,
                     remoteSeriesId = bestVolume.remoteId ?: comic.remoteSeriesId,
                     region = bestVolume.region,
                     format = bestVolume.format.takeIf { it != ComicFormat.UNKNOWN } ?: comic.format,

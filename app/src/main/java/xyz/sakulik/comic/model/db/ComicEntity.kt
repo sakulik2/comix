@@ -34,7 +34,8 @@ data class ComicEntity(
     val issueTitle: String? = null,  // 每一期的独立标题 (如: The Night Gwen Stacy Died)
     val remoteSeriesId: String? = null, // 远程追踪 ID (如 ComicVine Volume ID)
     val issueNumber: Float? = null,  //\ 第几话/期，使用 Float 兼容 15 倍等增刊号
-    val volumeNumber: Float? = null, // 第几卷，大分册管理单元
+    val volumeNumber: Float? = null, // 这本书在系列中的卷号（"Vol. 3" 里的 3）
+    val seriesVolumeNumber: Float? = null, // 系列自身的卷次（Batman Vol.3 与 Batman Vol.1 是两个系列）
     val year: String? = null,        // 发行年份 (智能防冲突层关键字段)
 
     // Hybrid Architecture (Local + Cloud)

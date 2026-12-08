@@ -34,10 +34,11 @@ object LocalComicInfoWriter {
             writeTag(serializer, "Title", comic.issueTitle ?: comic.title)
             writeTag(serializer, "Series", comic.seriesName)
 
-            // Number 是「期号」；合订本没有期号，卷次写 Volume，不能把两者混用
+            // Number 是「期号」，Volume 是「系列卷次」（Batman Vol.3）。
+            // 这本书自身是第几卷由 Series 字段里的 "Vol. 3" 或文件名表达，没有独立标签。
             val isCollected = comic.format in COLLECTED_FORMATS
             writeTag(serializer, "Number", if (!isCollected) comic.issueNumber?.formatNumber() else null)
-            writeTag(serializer, "Volume", comic.volumeNumber?.toInt()?.takeIf { it > 0 }?.toString())
+            writeTag(serializer, "Volume", comic.seriesVolumeNumber?.toInt()?.takeIf { it > 0 }?.toString())
             writeTag(serializer, "Writer", comic.authors)
             writeTag(serializer, "Publisher", comic.publisher)
             writeTag(serializer, "Genre", comic.genres)

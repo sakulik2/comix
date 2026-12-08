@@ -26,4 +26,13 @@ internal object FormatInference {
             else -> ComicFormat.UNKNOWN
         }
     }
+
+    /**
+     * 从系列名里提取「系列自身卷次」：ComicVine 用 "Batman Vol. 3" 区分重启前后的同名系列。
+     * 只认 Vol./Volume 前缀形式，避免把合订本的 "Vol. 1" 当成系列卷次。
+     */
+    fun seriesVolume(title: String): Float? =
+        SERIES_VOLUME.find(title)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+
+    private val SERIES_VOLUME = Regex("""(?i)\bvol(?:ume)?\.?\s*(\d+)""")
 }

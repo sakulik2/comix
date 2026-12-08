@@ -41,4 +41,17 @@ class FormatInferenceTest {
         assertEquals(ComicFormat.UNKNOWN, FormatInference.infer("Batman"))
         assertEquals(ComicFormat.UNKNOWN, FormatInference.infer(""))
     }
+
+    @Test
+    fun `从系列名提取系列卷次`() {
+        assertEquals(3f, FormatInference.seriesVolume("Batman Vol. 3"))
+        assertEquals(1f, FormatInference.seriesVolume("Batman Volume 1"))
+        assertEquals(2f, FormatInference.seriesVolume("The Flash vol.2"))
+    }
+    @Test
+    fun `没有卷次标记时返回 null`() {
+        // ComicVine 上多个重启前后的 Batman 系列名字完全一样，没有 Vol. 就无从区分
+        assertEquals(null, FormatInference.seriesVolume("Batman"))
+        assertEquals(null, FormatInference.seriesVolume("Saga"))
+    }
 }
